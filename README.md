@@ -77,6 +77,21 @@ python run_pipeline.py \
 
 > 직접 다른 확장의 콜그래프를 만들려면 그 확장의 소스에 [Jelly](https://github.com/cs-au-dk/jelly) 를 돌려 콜그래프 JSON 을 얻습니다. 각 그래프의 생성 옵션·통합본 제작 방식은 `jelly.7z` 안의 `jelly/README.md` 에 정리돼 있습니다.
 
+## vault_transfer 로 복호화하기 (확장 미설치 PC)
+
+확장이 설치되지 않은 PC 에서도 복호화를 재현하려면, 원래 PC 에서 뽑은 **vault 번들**(`vault_transfer/`, 실제 암호화 LevelDB)을 압축해 받아 레포 **루트에 풀면** 됩니다. `run_decrypt`(및 CLI `--decrypt`)는 설치된 확장을 찾지 못하면 자동으로 `<repo>/vault_transfer`(없으면 `<repo>/vault`, 또는 환경변수 `JELLY_VAULT_DIR` 로 지정한 경로)의 Chrome `User Data` 트리를 vault 로 읽습니다. 이 폴백은 레포 상대경로 기준이라 `.mcp.json` 에 별도 환경변수 설정이 필요 없습니다.
+
+```
+vault_transfer/
+  Google/Chrome/User Data/Default/
+    Local Extension Settings/<확장ID>/   # 지갑별 LevelDB (storage.local)
+    IndexedDB/chrome-extension_<확장ID>_0.indexeddb.leveldb/
+```
+
+- 이 번들은 **실제 암호화 자산을 포함**하므로 `.gitignore` 로 커밋에서 제외됩니다(jelly.7z 와 함께 별도 전송).
+- 비밀번호 후보는 `secrets/pw.txt` 에 적습니다(`secrets/pw.txt.example` 복사, 역시 커밋 제외).
+- 복호화기(`out/llm_output/decrypt_code/`)는 번들에 들어 있지 않습니다 — 지갑마다 분석(`extract_subgraph`→`codify`, 또는 CLI `--selection-file`)을 한 번 돌리면 새로 등록되고, 그 뒤에 `run_decrypt`/`--decrypt` 가 동작합니다.
+
 ## MCP 도구로 쓰기
 
 호스트에 붙이면 에이전트가 도구를 대신 호출합니다. 명령행(`run_pipeline.py`)은 필요 없습니다.
@@ -110,7 +125,7 @@ python run_pipeline.py \
 | ④ 산출 | `export_verified_flow` | 복호화 흐름을 HTML·PNG 로 저장 |
 | ⑤ 검증 | `run_decrypt` | (선택, "돌려" 뒤) 등록된 복호화기로 설치 vault 복호화(비밀번호 후보 `secrets/pw.txt`) — 결과는 채팅으로, html 은 그대로 |
 
-**3. 실제 복호화 (선택)** — 분석이 끝나면(복호화 코드와 html 까지 나온 뒤) 에이전트가 "설치된 vault 로 복호화해 볼까요?"라고 묻습니다. 본인 PC 에 지갑이 설치돼 있으면 `secrets/pw.txt` 에 비밀번호 후보를 적고(**채팅에 적지 마세요** — 값이 아니라 파일만 도구가 읽습니다) "돌려"라고 하면 됩니다. `run_decrypt` 가 등록된 복호화기를 실제로 돌려 성공 여부와 지문만 돌려줍니다. html 은 분석 결과만으로 이미 완성된 최종본이라 다시 만들지 않습니다. 평문은 `secrets/output.<지갑>.txt` 에만 저장됩니다(반환·로그엔 안 담김).
+**3. 실제 복호화 (선택)** — 분석이 끝나면(복호화 코드와 html 까지 나온 뒤) 에이전트가 "설치된 vault 로 복호화해 볼까요?"라고 묻습니다. 본인 PC 에 지갑이 설치돼 있거나 `vault_transfer/` 번들을 레포 루트에 풀어 뒀으면 `secrets/pw.txt` 에 비밀번호 후보를 적고(**채팅에 적지 마세요** — 값이 아니라 파일만 도구가 읽습니다) "돌려"라고 하면 됩니다. `run_decrypt` 가 등록된 복호화기를 실제로 돌려 성공 여부와 지문만 돌려줍니다. html 은 분석 결과만으로 이미 완성된 최종본이라 다시 만들지 않습니다. 평문은 `secrets/output.<지갑>.txt` 에만 저장됩니다(반환·로그엔 안 담김).
 
 ## CLI 로 쓰기
 
@@ -143,7 +158,7 @@ python run_pipeline.py --callgraph <콜그래프.json> --src <소스디렉터리
 python run_pipeline.py --callgraph <콜그래프.json> --src <소스디렉터리> --tag <이름> --selection-file answer.txt
 ```
 
-**3. 실제 복호화 (선택)** — 본인 PC 에 그 지갑이 **설치돼 있을 때만**. 2번 실행에 `--wallet <지갑>`(설치 vault 추출용 확장 ID)·`--decrypt`·`--password-file` 을 더합니다. `secrets/pw.txt.example` 을 `secrets/pw.txt` 로 복사해 비밀번호 후보를 채운 뒤:
+**3. 실제 복호화 (선택)** — 본인 PC 에 그 지갑이 **설치돼 있거나 `vault_transfer/` 번들을 레포 루트에 푼 경우**. 2번 실행에 `--wallet <지갑>`(설치 vault 추출용 확장 ID)·`--decrypt`·`--password-file` 을 더합니다. `secrets/pw.txt.example` 을 `secrets/pw.txt` 로 복사해 비밀번호 후보를 채운 뒤:
 
 ```bash
 cp secrets/pw.txt.example secrets/pw.txt     # 비밀번호 후보를 채운다

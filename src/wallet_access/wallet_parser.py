@@ -31,6 +31,32 @@ def _chrome_user_data():
     return os.path.join(la, "Google", "Chrome", "User Data")
 
 
+# repo 루트(= jelly_mcp.py 가 있는 폴더). 이 파일은 <repo>/src/wallet_access/ 에 있다.
+_REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _bundled_user_data_roots():
+    """repo 경로에 함께 전달된 vault 폴더(확장 미설치 PC 용). 우선순위는
+    환경변수 JELLY_VAULT_DIR → <repo>/vault_transfer → <repo>/vault.
+    각 폴더는 Chrome 'User Data' 트리를 그대로 담았거나(.../Google/Chrome/User Data),
+    그 User Data 디렉터리 자체(Default/Profile* 포함)일 수 있다."""
+    roots = []
+    cands = []
+    env = os.environ.get("JELLY_VAULT_DIR", "").strip()
+    if env:
+        cands.append(env)
+    cands += [os.path.join(_REPO, "vault_transfer"), os.path.join(_REPO, "vault")]
+    for base in cands:
+        if not base or not os.path.isdir(base):
+            continue
+        ud = os.path.join(base, "Google", "Chrome", "User Data")
+        if os.path.isdir(ud):
+            roots.append(ud)
+        elif os.path.isdir(os.path.join(base, "Default")) or glob.glob(os.path.join(base, "Profile*")):
+            roots.append(base)   # base 자체가 User Data 디렉터리
+    return roots
+
+
 def _profiles(user_data=None):
     ud = user_data or _chrome_user_data()
     profs = []
@@ -59,13 +85,23 @@ def _dir_candidates(ext_id, prof):
 
 def storage_dirs(wallet_or_id, user_data=None):
     """확장이 실제로 storage 를 둔 모든 LevelDB 디렉터리 [(kind, path)].
-    두 백엔드(storage.local·IndexedDB)와 모든 프로필을 자동 탐지한다."""
+    두 백엔드(storage.local·IndexedDB)와 모든 프로필을 자동 탐지한다.
+    기본 Chrome 프로필에서 못 찾고 user_data 를 명시하지 않았으면, repo 에 함께 전달된
+    vault 폴더(_bundled_user_data_roots)로 폴백한다 — 확장 미설치 PC 에서도 읽히게."""
     ext_id = _resolve_ext_id(wallet_or_id)
-    found = []
-    for prof in _profiles(user_data):
-        for kind, d in _dir_candidates(ext_id, prof):
-            if os.path.isdir(d):
-                found.append((kind, d))
+
+    def _scan(user_datas):
+        out = []
+        for ud in user_datas:
+            for prof in _profiles(ud):
+                for kind, d in _dir_candidates(ext_id, prof):
+                    if os.path.isdir(d):
+                        out.append((kind, d))
+        return out
+
+    found = _scan([user_data or _chrome_user_data()])
+    if not found and user_data is None:
+        found = _scan(_bundled_user_data_roots())
     return found
 
 

@@ -19,6 +19,12 @@ subgraph_llm.json
 *.gz
 *.rar
 
+# ── 전달 vault 번들 (실제 암호화 지갑 포함 — 절대 커밋 금지) ─────────────
+# vault_transfer/ : 확장 미설치 PC 로 전달하는 실제 vault(LevelDB) 번들.
+#                   실제 암호화 자산을 포함하므로 레포에 올리지 않는다(별도 전송).
+vault_transfer/
+vault/
+
 # ── 비밀 입출력 폴더 (secrets/) ─────────────────────────────────────────
 # 폴더째 제외 — 실제 비밀번호 입력(pw.txt)·복호화 평문(output.<지갑>.txt)은 커밋되지 않는다.
 # 양식 pw.txt.example 만 추적한다.

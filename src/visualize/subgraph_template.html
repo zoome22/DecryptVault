@@ -1,0 +1,867 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>Jelly Sub-call Graph</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: 'Segoe UI', system-ui, sans-serif; background: #0f1117; color: #e0e0e0; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+#header { padding: 10px 18px; background: #181c27; border-bottom: 1px solid #2a2d3a; display: flex; align-items: center; gap: 16px; flex-shrink: 0; flex-wrap: wrap; }
+#header h1 { font-size: 15px; font-weight: 600; color: #fff; }
+.stats span { color: #aaa; margin-right: 12px; font-size: 12px; }
+#controls { padding: 8px 18px; background: #13161f; border-bottom: 1px solid #2a2d3a; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; flex-shrink: 0; }
+.ctrl-group { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #888; }
+.ctrl-group label { color: #aaa; }
+input[type=range] { background: #1e2130; border: 1px solid #3a3d4a; color: #ccc; padding: 3px 6px; border-radius: 4px; }
+button { background: #1e2130; border: 1px solid #3a3d4a; color: #ccc; font-size: 12px; padding: 4px 10px; border-radius: 4px; cursor: pointer; }
+button:hover { background: #2a2d40; }
+button:disabled { opacity:.38; cursor:not-allowed; }
+.mode-active { background:#3a2818; border-color:#e67e22; color:#ffd0a3; box-shadow:0 0 0 1px #e67e2233 inset; }
+#legend { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.legend-item { display: flex; align-items: center; gap: 5px; font-size: 11px; color: #888; white-space: nowrap; }
+.legend-hex  { width: 13px; height: 13px; clip-path: polygon(50% 0%,100% 25%,100% 75%,50% 100%,0% 75%,0% 25%); }
+.legend-dia  { width: 13px; height: 13px; clip-path: polygon(50% 0%,100% 50%,50% 100%,0% 50%); }
+.legend-circ { width: 13px; height: 13px; border-radius: 50%; }
+.legend-tri  { width: 0; height: 0; border-left: 7px solid transparent; border-right: 7px solid transparent; border-bottom: 13px solid; }
+.legend-rect { width: 13px; height: 9px; border-radius: 2px; background: #4a5068; }
+#flow-panel { height: 210px; background: #10131b; border-bottom: 1px solid #2a2d3a; padding: 10px 18px; display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 12px; flex-shrink: 0; overflow:hidden; }
+.cand-btn { display:block; width:100%; text-align:left; margin:3px 0; padding:5px 8px; background:#171b26; border:1px solid #2a2d3a; border-radius:5px; color:#cdd3e0; font-size:11px; cursor:pointer; line-height:1.3; }
+.cand-btn:hover { background:#1e2330; }
+.cand-active { background:#243056; border-color:#5b7fff; color:#fff; }
+.cand-tag { display:inline-block; margin-left:6px; padding:0 5px; border-radius:3px; font-size:9px; background:#3a2f1a; color:#e0b060; border:1px solid #6a5420; }
+.flow-card { min-width: 0; min-height:0; overflow:auto; border: 1px solid #2a2d3a; background: #151925; border-radius: 6px; padding: 9px 10px; }
+.flow-title { color: #f0f3ff; font-size: 12px; font-weight: 700; margin-bottom: 5px; }
+.flow-text { color: #98a2bd; font-size: 11px; line-height: 1.45; }
+.flow-list { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+.flow-path { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 7px; }
+.flow-arrow { color: #58627e; font-size: 11px; }
+.flow-node { border: 1px solid #3a4158; background: #1d2333; color: #d8def3; font-family: Consolas, monospace; font-size: 10px; padding: 3px 6px; border-radius: 4px; cursor: pointer; }
+.flow-node:hover { border-color: #6f8cff; color: #fff; }
+.flow-node.storage { border-color: #2980b977; color: #8fc7ff; }
+.flow-node.key_derivation { border-color: #e67e2277; color: #ffc27a; }
+.flow-node.decrypt { border-color: #e74c3c77; color: #ff9a90; }
+#main { display: flex; flex: 1; overflow: hidden; }
+#graph-area { flex: 1; position: relative; overflow: hidden; }
+#paper-caption { display:none; position:absolute; left:22px; top:18px; z-index:5; width:min(520px,42%); background:#111722ee; border:1px solid #4d65b0; border-radius:8px; padding:12px 14px; box-shadow:0 6px 24px #0008; }
+.paper-title { color:#fff; font-size:18px; font-weight:700; margin-bottom:5px; }
+.paper-subtitle { color:#9db2ff; font:12px Consolas,monospace; margin-bottom:7px; }
+.paper-meta { color:#b8c2d9; font-size:11px; line-height:1.55; }
+body.paper-mode #controls, body.paper-mode #flow-panel, body.paper-mode #sidebar { display:none; }
+body.paper-mode #header { padding:12px 20px; }
+body.paper-mode #header h1 { font-size:18px; }
+body.paper-mode #paper-caption { display:block; }
+svg#graph { width: 100%; height: 100%; }
+#sidebar { width: 360px; background: #13161f; border-left: 1px solid #2a2d3a; display: flex; flex-direction: column; overflow: hidden; flex-shrink: 0; transition: width .15s; }
+#flow-panel.collapsed { display: none; }
+#sidebar.collapsed { width: 0; border-left: none; }
+#candidate-panel { flex:0 0 auto; max-height:42%; overflow-y:auto; padding:10px 12px; border-bottom:1px solid #2a2d3a; background:#10131b; }
+#candidate-header { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px; }
+.candidate-title { color:#f0f3ff; font-size:12px; font-weight:700; }
+.candidate-mode { color:#ffb46f; font-size:9px; border:1px solid #8a5425; border-radius:10px; padding:2px 6px; white-space:nowrap; }
+.candidate-mode.candidate-selected { color:#9db2ff; border-color:#4d65b0; }
+.candidate-help { color:#78839d; font-size:10px; line-height:1.35; margin-bottom:7px; }
+#candidate-list { display:block; }
+#filter-box { padding: 8px 14px; border-bottom: 1px solid #2a2d3a; }
+#filter-box input { width: 100%; background: #1e2130; border: 1px solid #3a3d4a; color: #ccc; font-size: 12px; padding: 5px 8px; border-radius: 4px; }
+#sidebar-header { padding: 10px 14px; font-size: 12px; font-weight: 600; color: #aaa; border-bottom: 1px solid #2a2d3a; background: #181c27; }
+#node-detail { flex: 1; overflow-y: auto; padding: 12px 14px; font-size: 12px; }
+.placeholder { color: #555; font-style: italic; margin-top: 20px; text-align: center; }
+.detail-row { margin-bottom: 10px; }
+.detail-label { color: #666; font-size: 10px; text-transform: uppercase; letter-spacing: .05em; margin-bottom: 3px; }
+.detail-value { color: #ccc; font-family: 'Consolas', monospace; font-size: 11px; word-break: break-all; }
+.metric-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; margin-top:5px; }
+.metric { background:#0d1018; border:1px solid #292e3d; border-radius:4px; padding:6px; }
+.metric-name { color:#66708a; font-size:9px; text-transform:uppercase; }
+.metric-value { color:#d9e0f5; font:600 12px Consolas,monospace; margin-top:2px; }
+.conn-list { max-height:240px; overflow:auto; border:1px solid #292e3d; border-radius:4px; margin-top:5px; }
+.conn-row { display:grid; grid-template-columns:32px 1fr auto; gap:6px; align-items:center; width:100%; padding:5px 7px; border:0; border-bottom:1px solid #202535; border-radius:0; background:#10141e; text-align:left; font:10px Consolas,monospace; }
+.conn-row:last-child { border-bottom:0; }
+.conn-dir-in { color:#71d1ff; }.conn-dir-out { color:#ffb46f; }
+.conn-type { color:#69738b; font-size:9px; }
+.badge { display: inline-block; padding: 2px 7px; border-radius: 10px; font-size: 10px; font-weight: 600; margin: 2px 2px 2px 0; }
+.snippet-box { background: #0d1018; border: 1px solid #2a2d3a; border-radius: 4px; padding: 8px; margin-top: 6px; font-family: 'Consolas', monospace; font-size: 10.5px; color: #9da; white-space: pre; overflow: auto; max-height: 320px; line-height: 1.55; }
+.tooltip { position: fixed; background: #1a1e2eee; border: 1px solid #3a3d4a; border-radius: 6px; padding: 8px 10px; font-size: 11px; color: #ccc; pointer-events: none; z-index: 999; max-width: 300px; display: none; line-height: 1.6; }
+.link { stroke: #2e3350; stroke-width: 1.2; fill: none; }
+.link.core { stroke: #e67e22; stroke-width: 2.6; opacity: .95; }
+.link.candidate { stroke: #5b7fff; stroke-width: 2.4; opacity: .95; }
+.link.hl { stroke: #5b7fff; stroke-width: 2; }
+.link.search-link { stroke: #ffd84d; stroke-width: 2.4; opacity: .95; }
+.search-ring-hit { fill: none; stroke: #ffd84d; stroke-width: 3; stroke-dasharray: 2 2; pointer-events: none; }
+.search-ring-neighbor { fill: none; stroke: #71d1ff; stroke-width: 1.7; opacity: .85; pointer-events: none; }
+/* ── 라이트 테마(흰 배경): body.light. 기본값은 생성 시 --theme, 실행 중엔 Theme 버튼·?theme=light|dark ── */
+body.light { background:#ffffff; color:#1f2430; }
+body.light #header { background:#f6f7fa; border-bottom-color:#d9dde6; }
+body.light #header h1 { color:#111; }
+body.light .stats span, body.light .ctrl-group label { color:#4a5163; }
+body.light #controls { background:#fbfbfd; border-bottom-color:#d9dde6; }
+body.light .ctrl-group, body.light .legend-item { color:#4a5163; }
+body.light input[type=range] { background:#eef0f5; border-color:#c9ceda; }
+body.light button { background:#f1f3f7; border-color:#c9ceda; color:#2a3040; }
+body.light button:hover { background:#e4e8f0; }
+body.light .mode-active { background:#fff1e3; border-color:#e67e22; color:#a24f00; }
+body.light .legend-rect { background:#b9c0d0; }
+body.light #flow-panel { background:#f8f9fb; border-bottom-color:#d9dde6; }
+body.light .flow-card { background:#ffffff; border-color:#d9dde6; }
+body.light .flow-title, body.light .candidate-title { color:#141824; }
+body.light .flow-text, body.light .candidate-help { color:#5a6275; }
+body.light .flow-arrow { color:#9aa2b5; }
+body.light .flow-node { background:#f3f5f9; border-color:#c3c9d6; color:#232a3a; }
+body.light .flow-node:hover { border-color:#3b5bdb; color:#000; }
+body.light .flow-node.storage { border-color:#2980b9; color:#1d6aa0; }
+body.light .flow-node.key_derivation { border-color:#e67e22; color:#a24f00; }
+body.light .flow-node.decrypt { border-color:#e74c3c; color:#b3261e; }
+body.light .cand-btn { background:#ffffff; border-color:#d9dde6; color:#232a3a; }
+body.light .cand-btn:hover { background:#f1f3f7; }
+body.light .cand-active { background:#e6ecff; border-color:#3b5bdb; color:#0b1a4d; }
+body.light .cand-tag { background:#fff4dc; color:#8a5a00; border-color:#e0b060; }
+body.light #paper-caption { background:#ffffffee; border-color:#3b5bdb; box-shadow:0 6px 24px #0002; }
+body.light .paper-title { color:#111; }
+body.light .paper-subtitle { color:#2f4fc4; }
+body.light .paper-meta { color:#3a4152; }
+body.light #sidebar { background:#fbfbfd; border-left-color:#d9dde6; }
+body.light #candidate-panel { background:#f8f9fb; border-bottom-color:#d9dde6; }
+body.light .candidate-mode { color:#a24f00; border-color:#e0a060; }
+body.light .candidate-mode.candidate-selected { color:#2f4fc4; border-color:#3b5bdb; }
+body.light #filter-box { border-bottom-color:#d9dde6; }
+body.light #filter-box input { background:#ffffff; border-color:#c9ceda; color:#1f2430; }
+body.light #sidebar-header { background:#f1f3f7; color:#3a4152; border-bottom-color:#d9dde6; }
+body.light .placeholder { color:#8a91a3; }
+body.light .detail-label { color:#6b7285; }
+body.light .detail-value { color:#1f2430; }
+body.light .metric, body.light .conn-list { background:#ffffff; border-color:#d9dde6; }
+body.light .metric-name, body.light .conn-type { color:#6b7285; }
+body.light .metric-value { color:#141824; }
+body.light .conn-row { background:#ffffff; border-bottom-color:#e6e9ef; color:#232a3a; }
+body.light .conn-dir-in { color:#1d6aa0; } body.light .conn-dir-out { color:#a24f00; }
+body.light .snippet-box { background:#f6f8fa; border-color:#d9dde6; color:#1f5f3f; }
+body.light .tooltip { background:#ffffffee; border-color:#c9ceda; color:#1f2430; box-shadow:0 4px 14px #0002; }
+body.light [style*="background:#0d1018"] { background:#f6f8fa !important; border-color:#d9dde6 !important; }
+body.light [style*="color:#b7c0d8"] { color:#232a3a !important; }
+body.light [style*="color:#8bc"] { color:#1d6a8a !important; }
+body.light [style*="color:#e0c060"] { color:#8a6400 !important; }
+body.light [style*="color:#7ad0ff"] { color:#1d6aa0 !important; }
+body.light [style*="color:#ff9a90"] { color:#b3261e !important; }
+body.light [style*="color:#9db2ff"] { color:#2f4fc4 !important; }
+body.light [style*="background:#243056"] { background:#e6ecff !important; }
+body.light [style*="color:#4ecb7a"] { color:#1e7a44 !important; }
+body.light [style*="background:#1a3a2a"] { background:#e5f6ec !important; }
+/* SVG: CSS 속성이 d3 의 presentation attribute 보다 우선한다 */
+body.light .link { stroke:#c3c9d6; }
+body.light .link.core { stroke:#e67e22; }
+body.light .link.candidate, body.light .link.hl { stroke:#3b5bdb; }
+body.light .link.search-link { stroke:#e0a800; }
+body.light .search-ring-hit { stroke:#e0a800; }
+body.light .search-ring-neighbor { stroke:#1d8ac9; }
+body.light .mk-base { fill:#b3bac9; }
+body.light .mk-hl { fill:#3b5bdb; }
+body.light .n-inter { fill:#d5dae5; stroke:#9aa2b5; }
+body.light .n-shape { stroke:#00000033; }
+body.light .lbl-file { fill:#2a3040; }
+body.light .lbl-id { fill:#6b7285; }
+</style>
+</head>
+<body>
+<div id="header">
+  <h1>Jelly Sub-call Graph</h1>
+  <div class="stats">
+    <span id="s-seeds"></span><span id="s-nodes"></span><span id="s-edges"></span>
+  </div>
+  <div id="legend">
+    <div class="legend-item"><div class="legend-hex" style="background:#e67e22"></div>key_derivation</div>
+    <div class="legend-item"><div class="legend-dia" style="background:#2980b9"></div>storage</div>
+    <div class="legend-item"><div class="legend-circ" style="background:#e74c3c"></div>decrypt</div>
+    <div class="legend-item"><div class="legend-tri" style="border-bottom-color:#8e44ad"></div>plaintext</div>
+    <div class="legend-item"><div class="legend-rect"></div>intermediate</div>
+  </div>
+</div>
+<div id="controls">
+  <div class="ctrl-group"><label>Link dist</label><input type="range" id="ld" min="40" max="300" value="120"><span id="ld-v" style="font-size:11px;color:#777;min-width:28px">120</span></div>
+  <div class="ctrl-group"><label>Charge</label><input type="range" id="ch" min="-1000" max="-30" value="-300"><span id="ch-v" style="font-size:11px;color:#777;min-width:36px">-300</span></div>
+  <button id="btn-reset">Reset zoom</button>
+  <button id="btn-main">LLM main input</button>
+  <button id="btn-paper" disabled>Paper figure</button>
+  <button id="btn-freeze">Freeze</button>
+  <button id="btn-toggle-flow">&#9650; Flow panel</button>
+  <button id="btn-toggle-detail">&#9656; Detail</button>
+  <button id="btn-theme" title="Dark/Light (?theme=light|dark)">Theme</button>
+</div>
+<div id="flow-panel"></div>
+<div id="main">
+  <div id="graph-area"><div id="paper-caption"></div><svg id="graph"></svg></div>
+  <div id="sidebar">
+    <div id="candidate-panel">
+      <div id="candidate-header"><span class="candidate-title">Decrypt candidate ranking</span><span id="candidate-mode" class="candidate-mode">LLM MAIN</span></div>
+      <div class="candidate-help">후보를 누르면 해당 후보의 노드 집합만 강조합니다. <b>LLM main input</b> 버튼은 실제 패키지의 main_nodes/main_edges 범위를 표시합니다.</div>
+      <div id="candidate-list"></div>
+    </div>
+    <div id="filter-box"><input type="text" id="search" placeholder="func / file / role / source 검색..."></div>
+    <div id="sidebar-header">Node detail</div>
+    <div id="node-detail"><div class="placeholder">노드를 클릭하면 상세정보가 표시됩니다</div></div>
+  </div>
+</div>
+<div class="tooltip" id="tip"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/js-beautify/1.15.1/beautify.min.js"></script>
+<script>
+const RAW = __GRAPH_DATA__;
+const GC  = __GROUP_COLORS__;
+const FLOW = RAW.flow_summary || {};
+const FLOW_IDS = new Set([
+  ...((FLOW.main_node_ids && FLOW.main_node_ids.length) ? FLOW.main_node_ids : [
+    ...(FLOW.storage_entrypoints || []).map(n => n.id),
+    ...(FLOW.key_derivation || []).map(n => n.id),
+    ...(FLOW.decrypt || []).map(n => n.id)
+  ])
+]);
+const FLOW_EDGE_KEYS = new Set((FLOW.main_edges || []).map(e => `${e.caller}->${e.callee}`));
+let PAPER_MODE = false;
+let PAPER_EDGE_KEYS = new Set();
+let PAPER_NODE_IDS = new Set();
+const NODE_BY_ID = new Map((RAW.nodes || []).map(n => [n.id, n]));
+const ADJ = new Map();
+const IN_EDGES = new Map(), OUT_EDGES = new Map(), EDGE_BY_KEY = new Map();
+(RAW.edges || []).forEach(e => {
+  if (!ADJ.has(e.caller)) ADJ.set(e.caller, new Set());
+  if (!ADJ.has(e.callee)) ADJ.set(e.callee, new Set());
+  ADJ.get(e.caller).add(e.callee);
+  ADJ.get(e.callee).add(e.caller);
+  if (!OUT_EDGES.has(e.caller)) OUT_EDGES.set(e.caller, []);
+  if (!IN_EDGES.has(e.callee)) IN_EDGES.set(e.callee, []);
+  OUT_EDGES.get(e.caller).push(e);
+  IN_EDGES.get(e.callee).push(e);
+  EDGE_BY_KEY.set(`${e.caller}->${e.callee}`, e);
+});
+
+// 표시 그래프에서 KDF seed까지의 최단 무방향 hop. -1은 seed와 분리된 컴포넌트다.
+const SEED_LEVEL = new Map();
+const seedQueue = (RAW.nodes || []).filter(n => n.is_seed).map(n => n.id);
+seedQueue.forEach(id => SEED_LEVEL.set(id, 0));
+for (let qi=0; qi<seedQueue.length; qi++) {
+  const id=seedQueue[qi], level=SEED_LEVEL.get(id);
+  (ADJ.get(id)||new Set()).forEach(nb => {
+    if (!SEED_LEVEL.has(nb)) { SEED_LEVEL.set(nb, level+1); seedQueue.push(nb); }
+  });
+}
+
+document.getElementById('s-seeds').textContent = `seeds: ${RAW.meta.seed_count}`;
+document.getElementById('s-nodes').textContent = `nodes: ${RAW.meta.node_count}`;
+document.getElementById('s-edges').textContent = `edges: ${RAW.meta.edge_count}`;
+
+const svg = d3.select('#graph');
+const ga  = document.getElementById('graph-area');
+let W = ga.clientWidth, H = ga.clientHeight;
+
+function flowButtons(items, cls, limit=8) {
+  return (items || []).slice(0, limit).map(n =>
+    `<button class="flow-node ${cls}" data-fid="${n.id}">#${n.id}</button>`
+  ).join('');
+}
+
+
+function renderFlowPanel() {
+  const panel = document.getElementById('flow-panel');
+  const storage = FLOW.storage_entrypoints || [];
+  const keys = FLOW.key_derivation || [];
+  const decrypt = FLOW.decrypt || [];
+  panel.innerHTML = `
+    <div class="flow-card">
+      <div class="flow-title">Storage anchors</div>
+      <div class="flow-text">Functions that read extension or web storage where the encrypted vault record may live.</div>
+      <div class="flow-list">${flowButtons(storage, 'storage', 10) || '<span class="flow-text">No storage nodes</span>'}</div>
+    </div>
+    <div class="flow-card">
+      <div class="flow-title">Key derivation anchors</div>
+      <div class="flow-text">Builds the password-derived AES key used by the decrypt path.</div>
+      <div class="flow-list">${flowButtons(keys, 'key_derivation', 10) || '<span class="flow-text">No key nodes</span>'}</div>
+    </div>
+    <div class="flow-card">
+      <div class="flow-title">Decrypt anchors</div>
+      <div class="flow-text">Functions that call a decryption primitive (WebCrypto, node crypto, NaCl secretbox).</div>
+      <div class="flow-list">${flowButtons(decrypt, 'decrypt', 10) || '<span class="flow-text">No decrypt nodes</span>'}</div>
+    </div>`;
+  panel.querySelectorAll('[data-fid]').forEach(btn => {
+    btn.addEventListener('click', () => focusNode(btn.dataset.fid));
+  });
+}
+
+function renderCandidatePanel() {
+  const list = document.getElementById('candidate-list');
+  list.innerHTML = (FLOW.decrypt_candidates || []).map((c, i) => {
+    const tags = [c.JSON_wallet && 'JSON_wallet', c.lowlevel_library && 'lowlevel_library']
+      .filter(Boolean).map(t => `<span class="cand-tag">${t}</span>`).join('');
+    return `<button class="cand-btn" data-cand="${i}">#${c.rank} &middot; func ${c.decrypt_function_id}<br><span style="color:#7f89a3">score ${c.evidence_score}${c.status ? ' &middot; ' + c.status : ''}</span>${tags}</button>`;
+  }).join('') || '<span class="flow-text">No decrypt candidates</span>';
+  list.querySelectorAll('[data-cand]').forEach(btn => {
+    btn.addEventListener('click', () => highlightCandidate(+btn.dataset.cand));
+  });
+}
+
+// 화살표 마커
+const defs = svg.append('defs');
+['arrow','arrow-main','arrow-hl'].forEach((id,i) => {
+  defs.append('marker').attr('id',id)
+    .attr('viewBox','0 -4 8 8').attr('refX',22).attr('refY',0)
+    .attr('markerWidth',6).attr('markerHeight',6).attr('orient','auto')
+    .append('path').attr('d','M0,-4L8,0L0,4')
+    .attr('class', id==='arrow' ? 'mk-base' : (id==='arrow-hl' ? 'mk-hl' : null))
+    .attr('fill', id==='arrow' ? '#2e3350' : (id==='arrow-main' ? '#e67e22' : '#5b7fff'));
+});
+
+const root = svg.append('g');
+// 하나의 zoom 동작을 공유해야 Reset/포커스 이동이 실제 그래프 레이어에 반영된다
+// (매번 새 d3.zoom() 을 만들면 zoom 리스너가 없어 화면이 움직이지 않는다).
+const zoom = d3.zoom().scaleExtent([0.03,5]).on('zoom', e => root.attr('transform', e.transform));
+svg.call(zoom);
+
+// 그래프 전체가 화면에 들어오도록 확대/이동
+function fitView(duration=400) {
+  const nodes = nodeEl ? nodeEl.data() : [];
+  if (!nodes.length || !W || !H) return;
+  let x0=Infinity, y0=Infinity, x1=-Infinity, y1=-Infinity;
+  nodes.forEach(n => {
+    if (typeof n.x !== 'number') return;
+    x0=Math.min(x0,n.x); y0=Math.min(y0,n.y); x1=Math.max(x1,n.x); y1=Math.max(y1,n.y);
+  });
+  if (!isFinite(x0)) return;
+  const pad = PAPER_MODE ? 180 : 40;
+  const maxScale = PAPER_MODE ? 3.2 : 2;
+  const k = Math.max(0.03, Math.min(maxScale, Math.min((W-2*pad)/Math.max(1,x1-x0), (H-2*pad)/Math.max(1,y1-y0))));
+  const t = d3.zoomIdentity.translate(W/2 - k*(x0+x1)/2, H/2 - k*(y0+y1)/2).scale(k);
+  svg.transition().duration(duration).call(zoom.transform, t);
+}
+
+// 노드 모양 helpers
+function hexPath(r) {
+  return d3.range(6).map(i => {
+    const a = Math.PI/3*i - Math.PI/6;
+    return [r*Math.cos(a), r*Math.sin(a)];
+  }).map((p,i) => (i?'L':'M')+p).join('')+'Z';
+}
+
+function nodeColor(n) {
+  if (n.role && GC[n.role]) return GC[n.role];
+  if (n.is_seed) return GC['key_derivation'] || '#e67e22';
+  return '#3d4260';
+}
+
+function drawNode(g, d) {
+  const col = nodeColor(d);
+  const s = PAPER_MODE ? 1.6 : 1;
+  if (FLOW_IDS.has(d.id) || (PAPER_MODE && PAPER_NODE_IDS.has(d.id))) {
+    g.append('circle').attr('r', (d.is_seed ? 25 : 21)*s)
+      .attr('fill','none').attr('stroke',PAPER_MODE?'#5b7fff':'#e67e22').attr('stroke-width',2.4)
+      .attr('stroke-dasharray','4 3').attr('opacity',0.9);
+  }
+  if (d.is_seed) {
+    g.append('path').attr('d', hexPath(18*s))
+      .attr('class','n-shape').attr('fill', col).attr('stroke','#ffffff55').attr('stroke-width',1.5);
+  } else if (d.role === 'storage') {
+    g.append('path').attr('d',`M0,${-16*s} L${14*s},0 L0,${16*s} L${-14*s},0 Z`)
+      .attr('class','n-shape').attr('fill', col).attr('stroke','#ffffff44').attr('stroke-width',1);
+  } else if (d.role === 'decrypt') {
+    g.append('circle').attr('r',12*s)
+      .attr('class','n-shape').attr('fill', col).attr('stroke','#ffffff44').attr('stroke-width',1);
+  } else if (d.role === 'plaintext') {
+    g.append('path').attr('d',`M0,${-14*s} L${14*s},${12*s} L${-14*s},${12*s} Z`)
+      .attr('class','n-shape').attr('fill', col).attr('stroke','#ffffff44').attr('stroke-width',1);
+  } else {
+    g.append('rect').attr('x',-15*s).attr('y',-9*s).attr('width',30*s).attr('height',18*s).attr('rx',3*s)
+      .attr('class', d.role ? 'n-shape' : 'n-inter').attr('fill', col).attr('stroke','#5a5e7a').attr('stroke-width',0.5);
+  }
+  if ((d.role_flags || []).includes('decrypt_call') && d.role !== 'decrypt') {
+    g.append('circle').attr('r',19)
+      .attr('fill','none').attr('stroke','#e74c3caa').attr('stroke-width',2)
+      .attr('stroke-dasharray','3 2');
+  }
+}
+
+function edgeKey(d) {
+  return `${d.source.id}->${d.target.id}`;
+}
+
+function linkClass(d) {
+  if (PAPER_MODE) return PAPER_EDGE_KEYS.has(edgeKey(d)) ? 'link candidate' : 'link';
+  return FLOW_EDGE_KEYS.has(edgeKey(d)) ? 'link core' : 'link';
+}
+
+function mainMarker(d) {
+  if (PAPER_MODE) return PAPER_EDGE_KEYS.has(edgeKey(d)) ? 'url(#arrow-hl)' : 'url(#arrow)';
+  return FLOW_EDGE_KEYS.has(edgeKey(d)) ? 'url(#arrow-main)' : 'url(#arrow)';
+}
+
+// 논문 그림용 계층 배치: candidate 내부 caller→callee 방향을 왼쪽→오른쪽 열로 고정한다.
+// force-directed layout처럼 노드가 한 점에 뭉치거나 방향이 뒤섞이지 않게 한다.
+function layoutPaperNodes(nodes, edges) {
+  const ids=new Set(nodes.map(n=>n.id));
+  const outs=new Map(nodes.map(n=>[n.id,[]]));
+  const indeg=new Map(nodes.map(n=>[n.id,0]));
+  edges.forEach(e=>{
+    if(!ids.has(e.caller)||!ids.has(e.callee)) return;
+    outs.get(e.caller).push(e.callee);
+    indeg.set(e.callee,(indeg.get(e.callee)||0)+1);
+  });
+  let roots=nodes.filter(n=>(indeg.get(n.id)||0)===0).map(n=>n.id);
+  if(!roots.length) roots=nodes.filter(n=>n.role==='storage'||n.role==='decrypt').map(n=>n.id);
+  if(!roots.length && nodes.length) roots=[nodes[0].id];
+  const level=new Map(roots.map(id=>[id,0]));
+  const q=[...roots];
+  for(let i=0;i<q.length;i++){
+    const id=q[i], next=(level.get(id)||0)+1;
+    (outs.get(id)||[]).forEach(nb=>{
+      if(!level.has(nb)){level.set(nb,next);q.push(nb);}
+      else if(next<level.get(nb)){level.set(nb,next);}
+    });
+  }
+  // 순환 때문에 root에서 도달하지 못한 SCC는 마지막 열 뒤에 안정적으로 배치한다.
+  let maxLevel=Math.max(0,...level.values());
+  nodes.filter(n=>!level.has(n.id)).sort((a,b)=>(+a.id)-(+b.id)).forEach(n=>level.set(n.id,++maxLevel));
+  const columns=new Map();
+  nodes.forEach(n=>{const l=level.get(n.id)||0;if(!columns.has(l))columns.set(l,[]);columns.get(l).push(n);});
+  const ordered=[...columns.keys()].sort((a,b)=>a-b);
+  const left=Math.max(620,W*0.28), right=W-170, top=150, bottom=H-150;
+  ordered.forEach((l,ci)=>{
+    const col=columns.get(l).sort((a,b)=>{
+      const rp={storage:0,decrypt:1,key_derivation:2,plaintext:3};
+      return (rp[a.role]??9)-(rp[b.role]??9)||(+a.id)-(+b.id);
+    });
+    const x=ordered.length===1?(left+right)/2:left+(right-left)*(ci/Math.max(1,ordered.length-1));
+    col.forEach((n,ri)=>{
+      const y=col.length===1?(top+bottom)/2:top+(bottom-top)*(ri/(col.length-1));
+      n.x=n.fx=x;n.y=n.fy=y;
+    });
+  });
+}
+
+let sim, linkEl, nodeEl, labelEl, frozen=false, fitted=false;
+let searchTerm='';
+let searchHitIds = new Set();
+let searchNeighborIds = new Set();
+
+function buildGraph(nodes, edges) {
+  root.selectAll('*').remove();
+  const byId = {};
+  nodes.forEach(n => byId[n.id]=n);
+
+  const links = edges
+    .filter(e => byId[e.caller] && byId[e.callee])
+    .map(e => ({source: byId[e.caller], target: byId[e.callee]}));
+
+  linkEl = root.append('g').selectAll('path')
+    .data(links).join('path')
+    .attr('class', linkClass)
+    .attr('marker-end', mainMarker)
+    .style('cursor','pointer')
+    .on('click',(ev,d)=>{ ev.stopPropagation(); showEdgeDetail(d); })
+    .on('mouseover',(ev,d)=>showEdgeTip(ev,d))
+    .on('mousemove',(ev)=>moveTip(ev))
+    .on('mouseout', hideTip);
+
+  const ng = root.append('g').selectAll('g')
+    .data(nodes).join('g').style('cursor','pointer')
+    .call(d3.drag()
+      .on('start',(ev,d) => { if(!frozen) sim.alphaTarget(0.3).restart(); d.fx=d.x; d.fy=d.y; })
+      .on('drag', (ev,d) => { d.fx=ev.x; d.fy=ev.y; })
+      .on('end',  (ev,d) => { if(!frozen) sim.alphaTarget(0); if(!d.pinned){d.fx=null;d.fy=null;} })
+    )
+    .on('click', (ev,d) => { ev.stopPropagation(); showDetail(d); highlight(d); })
+    .on('mouseover',(ev,d)=>showTip(ev,d))
+    .on('mousemove',(ev)=>moveTip(ev))
+    .on('mouseout', hideTip);
+
+  ng.each(function(d) { drawNode(d3.select(this), d); });
+
+  // 두 줄 레이블: 파일명 + #ID:Lcol
+  const lg = root.append('g').selectAll('g')
+    .data(nodes).join('g').attr('pointer-events','none');
+
+  lg.append('text').attr('text-anchor','middle')
+    .attr('class','lbl-file').attr('fill','#9daabb').attr('font-size', d => PAPER_MODE ? 13 : (d.is_seed ? 9 : 8))
+    .attr('font-weight', d => d.is_seed ? '600' : '400')
+    .text(d => {
+      if (!d.file) return '';
+      const fname = d.file.split('/').pop().split(':')[0];
+      return fname.length > 16 ? fname.slice(0,14)+'…' : fname;
+    });
+
+  lg.append('text').attr('text-anchor','middle')
+    .attr('class','lbl-id').attr('fill','#5a6a88').attr('font-size',PAPER_MODE?11:8).attr('dy','1.2em')
+    .text(d => {
+      const col = d.location ? d.location.split(':')[2] : '';
+      return `#${d.id}${col ? ':C'+col : ''}`;
+    });
+
+  labelEl = lg;
+  nodeEl  = ng;
+
+  if (sim) sim.stop();
+  sim = d3.forceSimulation(nodes)
+    .force('link', d3.forceLink(links).distance(getLd()).strength(0.5))
+    .force('charge', d3.forceManyBody().strength(getCh()))
+    .force('center', d3.forceCenter(W/2, H/2))
+    // 약한 중심 인력: 서로 연결되지 않은 컴포넌트가 화면 밖 수천 px 로 흩어지지 않게 한다
+    .force('x', d3.forceX(W/2).strength(0.06))
+    .force('y', d3.forceY(H/2).strength(0.06))
+    .force('col', d3.forceCollide(22))
+    .on('end', () => { if (!fitted) { fitted = true; fitView(600); } })
+    .on('tick', () => {
+      linkEl.attr('d', d => {
+        if (PAPER_MODE) return `M${d.source.x},${d.source.y}L${d.target.x},${d.target.y}`;
+        const dx=d.target.x-d.source.x, dy=d.target.y-d.source.y;
+        const r=Math.hypot(dx,dy);
+        return `M${d.source.x},${d.source.y}A${r},${r} 0 0,1 ${d.target.x},${d.target.y}`;
+      });
+      nodeEl.attr('transform', d=>`translate(${d.x},${d.y})`);
+      labelEl.attr('transform', d=>`translate(${d.x},${d.y+(PAPER_MODE?(d.is_seed?48:38):(d.is_seed?28:19))})`);
+    });
+  applySearchHighlight();
+}
+
+function highlight(d) {
+  const conn = new Set([d.id]);
+  linkEl.each(l => { if(l.source.id===d.id||l.target.id===d.id){conn.add(l.source.id);conn.add(l.target.id);} });
+  nodeEl.attr('opacity', n => (conn.has(n.id) || FLOW_IDS.has(n.id)) ? 1 : 0.15);
+  labelEl.attr('opacity', n => (conn.has(n.id) || FLOW_IDS.has(n.id)) ? 1 : 0.1);
+  linkEl.attr('class', l => (l.source.id===d.id||l.target.id===d.id)?'link hl':linkClass(l))
+        .attr('marker-end', l => (l.source.id===d.id||l.target.id===d.id)?'url(#arrow-hl)':'url(#arrow)');
+}
+
+function restoreMainHighlight() {
+  if (searchTerm) { applySearchHighlight(); return; }
+  nodeEl&&nodeEl.attr('opacity', n => FLOW_IDS.size ? (FLOW_IDS.has(n.id) ? 1 : 0.32) : 1);
+  labelEl&&labelEl.attr('opacity', n => FLOW_IDS.size ? (FLOW_IDS.has(n.id) ? 1 : 0.22) : 1);
+  linkEl&&linkEl.attr('class', linkClass).attr('marker-end', mainMarker);
+  root.selectAll('.search-ring-hit,.search-ring-neighbor').remove();
+  selectedCandIdx = null;
+  document.querySelectorAll('[data-cand]').forEach(el => el.classList.remove('cand-active'));
+  document.getElementById('btn-main').classList.add('mode-active');
+  document.getElementById('candidate-mode').classList.remove('candidate-selected');
+  document.getElementById('candidate-mode').textContent = 'LLM MAIN';
+}
+
+// 선택된 복호화 후보의 경로만 강조 (나머지는 흐리게). 사용자가 후보를 클릭할 때만 적용.
+let selectedCandIdx = null;
+function highlightCandidate(idx) {
+  const cands = FLOW.decrypt_candidates || [];
+  const cand = cands[idx];
+  if (!cand) { restoreMainHighlight(); return; }
+  selectedCandIdx = idx;
+  searchTerm = '';
+  const nodeSet = new Set(cand.node_ids || []);
+  const edgeKeys = new Set((cand.edges || []).map(e => `${e.caller}->${e.callee}`));
+  nodeEl && nodeEl.attr('opacity', n => nodeSet.has(n.id) ? 1 : 0.1);
+  labelEl && labelEl.attr('opacity', n => nodeSet.has(n.id) ? 1 : 0.07);
+  linkEl && linkEl.attr('class', l => edgeKeys.has(edgeKey(l)) ? 'link candidate' : 'link')
+                  .attr('marker-end', l => edgeKeys.has(edgeKey(l)) ? 'url(#arrow-hl)' : 'url(#arrow)');
+  document.querySelectorAll('[data-cand]').forEach(el =>
+    el.classList.toggle('cand-active', +el.dataset.cand === idx));
+  document.getElementById('btn-main').classList.remove('mode-active');
+  document.getElementById('btn-paper').disabled=false;
+  document.getElementById('candidate-mode').classList.add('candidate-selected');
+  document.getElementById('candidate-mode').textContent = `CANDIDATE #${cand.rank}`;
+}
+
+function focusNode(fid) {
+  const d = (nodeEl ? nodeEl.data() : RAW.nodes).find(n => n.id === fid);
+  if (!d) return;
+  showDetail(d);
+  highlight(d);
+  if (typeof d.x === 'number' && typeof d.y === 'number') {
+    const t = d3.zoomIdentity.translate(W / 2 - d.x * 1.4, H / 2 - d.y * 1.4).scale(1.4);
+    svg.transition().duration(350).call(zoom.transform, t);
+  }
+}
+svg.on('click', () => {
+  restoreMainHighlight();
+});
+
+// Tooltip
+const tip = document.getElementById('tip');
+function showTip(ev,d) {
+  const roleStr = d.role ? ` [${d.role}]` : '';
+  tip.innerHTML = `<b>func ${d.id}</b>${d.is_seed?' <span style="color:#e67e22">◆ SEED</span>':''}${roleStr}<br><span style="color:#777">${d.file||d.location}</span>`;
+  tip.style.display='block'; moveTip(ev);
+}
+function moveTip(ev) { tip.style.left=(ev.clientX+14)+'px'; tip.style.top=(ev.clientY+8)+'px'; }
+function hideTip()   { tip.style.display='none'; }
+
+function edgeRecord(d) { return EDGE_BY_KEY.get(edgeKey(d)) || {}; }
+function showEdgeTip(ev,d) {
+  const e=edgeRecord(d), sites=e.call_sites||[];
+  tip.innerHTML=`<b>${d.source.id} &rarr; ${d.target.id}</b><br><span style="color:#777">${(e.edge_types||[]).join(', ')||'call edge'} &middot; sites ${sites.length}</span>`;
+  tip.style.display='block'; moveTip(ev);
+}
+
+function showEdgeDetail(d) {
+  const e=edgeRecord(d), sites=e.call_sites||[];
+  const p=document.getElementById('node-detail');
+  p.innerHTML=`
+    <div class="detail-row"><div class="detail-label">Connection pair</div><div class="detail-value" style="font-size:15px">func ${d.source.id} &rarr; func ${d.target.id}</div></div>
+    <div class="detail-row"><div class="detail-label">Edge type</div><div>${(e.edge_types||['call']).map(x=>`<span class="badge" style="background:#243056;color:#9db2ff;border:1px solid #4d65b0">${esc(String(x))}</span>`).join('')}</div></div>
+    <div class="detail-row"><div class="detail-label">LLM main edge</div><div class="detail-value">${FLOW_EDGE_KEYS.has(edgeKey(d))?'YES (orange)':'NO'}</div></div>
+    <div class="detail-row"><div class="detail-label">Call sites (${sites.length})</div>${sites.slice(0,20).map(s=>`<div style="margin:5px 0;padding:6px;background:#0d1018;border:1px solid #292e3d;border-radius:4px"><div style="color:#8bc;font:10px Consolas">${esc(String(s.location||''))}</div><div style="color:#b7c0d8;font:10px Consolas;white-space:pre-wrap">${esc(String(s.code||''))}</div><div style="color:#69738b;font-size:9px">args: ${esc(JSON.stringify(s.arguments||[]))}</div></div>`).join('')||'<div class="placeholder">호출 지점 정보 없음</div>'}</div>`;
+  document.getElementById('sidebar-header').textContent='Edge detail';
+}
+
+// Detail panel with beautify
+function showDetail(d) {
+  const p = document.getElementById('node-detail');
+  const badges = Object.entries(d.matched_keywords||{}).map(([g,kws])=>{
+    const c=GC[g]||'#888';
+    return `<span class="badge" style="background:${c}22;color:${c};border:1px solid ${c}55">${g}: ${kws.slice(0,4).join(', ')}${kws.length>4?'…':''}</span>`;
+  }).join('');
+  const roleBadge = d.role
+    ? `<span class="badge" style="background:${(GC[d.role]||'#888')}33;color:${GC[d.role]||'#888'};border:1px solid ${GC[d.role]||'#888'}66">${d.role}</span>`
+    : '';
+  const flagBadges = (d.role_flags||[]).filter(f => f !== d.role).map(f =>
+    `<span class="badge" style="background:#e74c3c22;color:#ff9a90;border:1px solid #e74c3c66">${f}</span>`
+  ).join('');
+
+  const sites = (RAW.call_sites[d.id]||[]).slice(0,8).map(s=>
+    `<div style="font-family:monospace;font-size:10px;color:#8bc;margin-bottom:2px">callId ${s.call_id} @ ${s.location}</div>`
+  ).join('');
+
+  const incoming=IN_EDGES.get(d.id)||[], outgoing=OUT_EDGES.get(d.id)||[];
+  const neighborIds=new Set([...incoming.map(e=>e.caller),...outgoing.map(e=>e.callee)]);
+  const level=SEED_LEVEL.has(d.id)?SEED_LEVEL.get(d.id):-1;
+  const candidateRanks=(FLOW.decrypt_candidates||[]).filter(c=>(c.node_ids||[]).includes(d.id)).map(c=>c.rank);
+  const metrics=`<div class="metric-grid">
+    <div class="metric"><div class="metric-name">In degree</div><div class="metric-value">${incoming.length}</div></div>
+    <div class="metric"><div class="metric-name">Out degree</div><div class="metric-value">${outgoing.length}</div></div>
+    <div class="metric"><div class="metric-name">Unique degree</div><div class="metric-value">${neighborIds.size}</div></div>
+    <div class="metric"><div class="metric-name">Seed hop level</div><div class="metric-value">${level<0?'disconnected':level}</div></div>
+    <div class="metric"><div class="metric-name">LLM main</div><div class="metric-value" style="color:${FLOW_IDS.has(d.id)?'#ffb46f':'#69738b'}">${FLOW_IDS.has(d.id)?'YES':'NO'}</div></div>
+    <div class="metric"><div class="metric-name">Candidates</div><div class="metric-value">${candidateRanks.length?candidateRanks.map(x=>'#'+x).join(', '):'—'}</div></div>
+  </div>`;
+  const connRows=[
+    ...incoming.map(e=>({dir:'IN',other:e.caller,e})),
+    ...outgoing.map(e=>({dir:'OUT',other:e.callee,e}))
+  ].sort((a,b)=>a.dir.localeCompare(b.dir)||(+a.other)-(+b.other));
+  const connections=`<div class="conn-list">${connRows.slice(0,50).map(x=>`<button class="conn-row" data-edge-key="${x.e.caller}->${x.e.callee}"><span class="${x.dir==='IN'?'conn-dir-in':'conn-dir-out'}">${x.dir}</span><span>${x.e.caller} &rarr; ${x.e.callee}</span><span class="conn-type">${(x.e.edge_types||[]).join(',')||'call'}</span></button>`).join('')||'<div class="placeholder">연결 없음</div>'}</div>`;
+
+  // Beautify source
+  const rawSrc = d.source || '';
+  let prettyCode = '';
+  if (rawSrc) {
+    try {
+      prettyCode = (typeof js_beautify !== 'undefined')
+        ? js_beautify(rawSrc, { indent_size: 2, max_preserve_newlines: 2 })
+        : rawSrc;
+    } catch(e) { prettyCode = rawSrc; }
+  }
+  const snip = prettyCode
+    ? `<div class="detail-label" style="margin-top:10px">Source <span style="color:#5b7fff;font-size:9px">(beautified)</span>${d.source_truncated ? `<span style="color:#e0b060;font-size:9px"> &middot; first ${rawSrc.length.toLocaleString()} of ${d.source_truncated.toLocaleString()} chars (full source in JSON)</span>` : ''}</div><div class="snippet-box">${esc(prettyCode)}</div>`
+    : '';
+
+  // 알고리즘 & 파라미터 패널
+  const algoBadges = (d.algos||[]).map(a =>
+    `<span class="badge" style="background:#1a3a2a;color:#4ecb7a;border:1px solid #2a6a4a">${a}</span>`
+  ).join('');
+
+  const paramRows = Object.entries(d.params||{}).map(([k,v]) =>
+    `<div style="display:flex;gap:8px;margin-bottom:3px;font-size:11px">
+      <span style="color:#666;min-width:80px">${k}</span>
+      <span style="color:#e0c060;font-family:monospace">${Array.isArray(v)?v.join(' ~ '):v}</span>
+    </div>`
+  ).join('');
+
+  // traced 는 {arg_i: [ {name, value, provenance, from}, ... ]} — 인자별 여러 호출부 기록
+  const tracedRows = Object.entries(d.traced||{}).flatMap(([k,recs]) =>
+    (Array.isArray(recs) ? recs : [recs]).slice(0, 6).map(v =>
+    `<div style="display:flex;gap:8px;margin-bottom:3px;font-size:11px">
+      <span style="color:#666;min-width:80px">${k}: ${esc(String(v.name ?? ''))}</span>
+      <span style="color:#7ad0ff;font-family:monospace">${esc(String(v.value ?? '?'))}</span>
+      <span style="color:#666;font-size:9px">${esc(String(v.provenance ?? ''))}</span>
+      <span style="color:#444;font-size:9px">← func${v.from}</span>
+    </div>`)
+  ).join('');
+
+  const algoPanel = (algoBadges||paramRows||tracedRows) ? `
+    <div class="detail-row">
+      <div class="detail-label">Algorithms</div>
+      <div>${algoBadges||'—'}</div>
+    </div>
+    ${paramRows?`<div class="detail-row"><div class="detail-label">Params (direct)</div>${paramRows}</div>`:''}
+    ${tracedRows?`<div class="detail-row"><div class="detail-label">Params (traced)</div>${tracedRows}</div>`:''}
+  ` : '';
+
+  p.innerHTML = `
+    <div class="detail-row"><div class="detail-label">Function ID</div>
+      <div class="detail-value" style="font-size:14px;font-weight:600">${d.id}${d.is_seed?' <span style="color:#e67e22;font-size:11px">◆ SEED</span>':''}</div></div>
+    <div class="detail-row"><div class="detail-label">Location</div>
+      <div class="detail-value">${d.file||'—'}</div></div>
+    <div class="detail-row"><div class="detail-label">Raw loc</div>
+      <div class="detail-value" style="color:#555">${d.location}</div></div>
+    <div class="detail-row"><div class="detail-label">Graph metrics</div>${metrics}</div>
+    <div class="detail-row"><div class="detail-label">Connection pairs (${incoming.length} in / ${outgoing.length} out)</div>${connections}</div>
+    ${(badges||roleBadge||flagBadges)?`<div class="detail-row"><div class="detail-label">Role / Markers / Keywords</div>${roleBadge}${flagBadges}${badges}</div>`:''}
+    ${algoPanel}
+    ${sites?`<div class="detail-row"><div class="detail-label">Call sites</div>${sites}</div>`:''}
+    ${snip}`;
+  p.querySelectorAll('[data-edge-key]').forEach(btn=>btn.addEventListener('click',()=>{
+    const e=EDGE_BY_KEY.get(btn.dataset.edgeKey); if(!e)return;
+    showEdgeDetail({source:{id:e.caller},target:{id:e.callee}});
+  }));
+  document.getElementById('sidebar-header').textContent='Node detail';
+}
+
+function esc(s) { return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+function enterPaperMode(cand, figureTitle='Vault decryption subgraph') {
+  if (!cand) return;
+  PAPER_MODE=true;
+  // 논문 그림은 data-flow closure 전체가 아니라 candidate가 명시한 핵심 paths의 합집합만
+  // 그린다. closure에는 Phantom의 별도 storage 동기화 컴포넌트처럼 decrypt 경로와
+  // 무관한 가지가 섞일 수 있으므로, 전체 후보 크기는 캡션에만 보존한다.
+  const corePaths=(cand.paths||[]).filter(p=>Array.isArray(p)&&p.length);
+  const coreNodes=new Set(corePaths.flat());
+  const coreEdges=new Set();
+  corePaths.forEach(p=>{for(let i=0;i<p.length-1;i++)coreEdges.add(`${p[i]}->${p[i+1]}`);});
+  PAPER_NODE_IDS=coreNodes.size?coreNodes:new Set(cand.node_ids||[]);
+  PAPER_EDGE_KEYS=coreEdges.size?coreEdges:new Set((cand.edges||[]).map(e=>`${e.caller}->${e.callee}`));
+  document.body.classList.add('paper-mode');
+  W=ga.clientWidth; H=ga.clientHeight;
+  document.querySelector('#header h1').textContent=figureTitle;
+  const roles=Object.entries(cand.role_coverage||{}).filter(([,v])=>v).map(([k])=>k).join(', ');
+  const params=(cand.crypto_parameters||[]).slice(0,8).map(p=>`${p.name}=${String(p.value??'?')}`).join(' · ');
+  document.getElementById('paper-caption').innerHTML=`
+    <div class="paper-title">${esc(figureTitle)}</div>
+    <div class="paper-subtitle">func ${cand.decrypt_function_id} · rank ${cand.rank} · ${cand.status} · score ${cand.evidence_score}</div>
+    <div class="paper-meta"><b>CALL DIRECTION:</b> caller &rarr; callee (left to right)<br><b>Core paths shown:</b> ${PAPER_NODE_IDS.size} nodes / ${PAPER_EDGE_KEYS.size} edges &middot; full candidate ${(cand.node_ids||[]).length}/${(cand.edges||[]).length}<br><b>Observed roles:</b> ${esc(roles||'—')}<br><b>Crypto evidence:</b> ${esc(params||'runtime / source evidence')}</div>`;
+  const nodes=(RAW.nodes||[]).filter(n=>PAPER_NODE_IDS.has(n.id)).map(n=>({...n}));
+  const edges=(RAW.edges||[]).filter(e=>PAPER_EDGE_KEYS.has(`${e.caller}->${e.callee}`));
+  layoutPaperNodes(nodes,edges);
+  fitted=false;
+  buildGraph(nodes,edges);
+  frozen=true;
+  svg.call(zoom.transform,d3.zoomIdentity);
+  setTimeout(()=>{ if(sim) sim.stop(); },300);
+}
+
+function searchableText(n) {
+  return [
+    n.id,
+    n.file || '',
+    n.location || '',
+    n.role || '',
+    (n.role_flags || []).join(' '),
+    (n.algos || []).join(' '),
+    JSON.stringify(n.params || {}),
+    JSON.stringify(n.traced || {}),
+    JSON.stringify(n.matched_keywords || {}),
+    n.source || ''
+  ].join(' ').toLowerCase();
+}
+
+function applySearchHighlight() {
+  root.selectAll('.search-ring-hit,.search-ring-neighbor').remove();
+  if (!nodeEl || !linkEl) return;
+  if (!searchTerm) {
+    nodeEl.attr('opacity', n => FLOW_IDS.size ? (FLOW_IDS.has(n.id) ? 1 : 0.32) : 1);
+    labelEl.attr('opacity', n => FLOW_IDS.size ? (FLOW_IDS.has(n.id) ? 1 : 0.22) : 1);
+    linkEl.attr('class', linkClass).attr('marker-end', mainMarker);
+    return;
+  }
+
+  searchHitIds = new Set(
+    RAW.nodes.filter(n => searchableText(n).includes(searchTerm)).map(n => n.id)
+  );
+  searchNeighborIds = new Set();
+  searchHitIds.forEach(id => (ADJ.get(id) || new Set()).forEach(nb => searchNeighborIds.add(nb)));
+
+  nodeEl.attr('opacity', n => searchHitIds.has(n.id) ? 1 : (searchNeighborIds.has(n.id) || FLOW_IDS.has(n.id) ? 0.72 : 0.12));
+  labelEl.attr('opacity', n => searchHitIds.has(n.id) ? 1 : (searchNeighborIds.has(n.id) || FLOW_IDS.has(n.id) ? 0.55 : 0.08));
+  linkEl.attr('class', l => (searchHitIds.has(l.source.id) || searchHitIds.has(l.target.id)) ? 'link search-link' : linkClass(l))
+        .attr('marker-end', l => (searchHitIds.has(l.source.id) || searchHitIds.has(l.target.id)) ? 'url(#arrow-hl)' : mainMarker(l));
+
+  nodeEl.filter(n => searchNeighborIds.has(n.id) && !searchHitIds.has(n.id))
+    .append('circle').attr('class','search-ring-neighbor').attr('r',22);
+  nodeEl.filter(n => searchHitIds.has(n.id))
+    .append('circle').attr('class','search-ring-hit').attr('r',25);
+
+  const first = RAW.nodes.find(n => searchHitIds.has(n.id));
+  if (first) showDetail(first);
+  document.getElementById('sidebar-header').textContent =
+    `Node detail${searchTerm ? ' - search hits: ' + searchHitIds.size : ''}`;
+}
+
+// Search highlighter: keep the full graph visible and point matching source/id/file nodes.
+document.getElementById('search').addEventListener('input', e => {
+  searchTerm = e.target.value.trim().toLowerCase();
+  applySearchHighlight();
+});
+
+// Controls
+function getLd() { return +document.getElementById('ld').value; }
+function getCh() { return +document.getElementById('ch').value; }
+document.getElementById('ld').addEventListener('input', e => {
+  document.getElementById('ld-v').textContent=e.target.value;
+  sim&&sim.force('link').distance(getLd())&&sim.alpha(0.3).restart();
+});
+document.getElementById('ch').addEventListener('input', e => {
+  document.getElementById('ch-v').textContent=e.target.value;
+  sim&&sim.force('charge').strength(getCh())&&sim.alpha(0.3).restart();
+});
+document.getElementById('btn-reset').onclick = () => fitView();
+// 패널 접기/펴기·창 크기 변경 시 그래프 영역 크기와 중심을 다시 잡는다
+function relayout() {
+  W = ga.clientWidth; H = ga.clientHeight;
+  if (!sim) return;
+  sim.force('center', d3.forceCenter(W/2, H/2))
+     .force('x', d3.forceX(W/2).strength(0.06))
+     .force('y', d3.forceY(H/2).strength(0.06));
+  if (!frozen) sim.alpha(0.1).restart();
+  fitView(300);
+}
+document.getElementById('btn-main').onclick = () => {
+  restoreMainHighlight();
+};
+document.getElementById('btn-paper').onclick = () => {
+  const cand=(FLOW.decrypt_candidates||[])[selectedCandIdx];
+  enterPaperMode(cand, `Vault decryption candidate · func ${cand?.decrypt_function_id||''}`);
+};
+document.getElementById('btn-freeze').onclick = function() {
+  frozen=!frozen; this.textContent=frozen?'Unfreeze':'Freeze';
+  frozen ? sim.stop() : sim.alpha(0.3).restart();
+};
+document.getElementById('btn-toggle-flow').onclick = function() {
+  const p = document.getElementById('flow-panel');
+  p.classList.toggle('collapsed');
+  this.innerHTML = (p.classList.contains('collapsed') ? '&#9660;' : '&#9650;') + ' Flow panel';
+  relayout();
+};
+document.getElementById('btn-toggle-detail').onclick = function() {
+  const s = document.getElementById('sidebar');
+  s.classList.toggle('collapsed');
+  this.innerHTML = (s.classList.contains('collapsed') ? '&#9666;' : '&#9656;') + ' Detail';
+  relayout();
+};
+window.addEventListener('resize', relayout);
+
+// 테마: 생성 시 기본값(--theme) < URL ?theme= 순으로 정한다. 버튼으로 실행 중 전환.
+function applyTheme(t) {
+  const light = t === 'light';
+  document.body.classList.toggle('light', light);
+  document.getElementById('btn-theme').textContent = light ? '☾ Dark' : '☀ Light';
+}
+const THEME_PARAM = new URLSearchParams(location.search).get('theme');
+applyTheme(THEME_PARAM === 'light' || THEME_PARAM === 'dark' ? THEME_PARAM : '__DEFAULT_THEME__');
+document.getElementById('btn-theme').onclick = () =>
+  applyTheme(document.body.classList.contains('light') ? 'dark' : 'light');
+
+renderFlowPanel();
+renderCandidatePanel();
+const query=new URLSearchParams(location.search);
+const paperFunc=query.get('paper_func');
+const paperCand=(FLOW.decrypt_candidates||[]).find(c=>String(c.decrypt_function_id)===String(paperFunc));
+if (paperCand) {
+  enterPaperMode(paperCand, query.get('figure_title')||`Vault decryption subgraph · func ${paperFunc}`);
+} else {
+  buildGraph(RAW.nodes.map(n=>({...n})), RAW.edges);
+  // 첫 화면은 실제 LLM 패키지로 전달되는 main_nodes/main_edges 범위를 선택한다.
+  // 후보 랭킹은 오른쪽 상시 패널에서 별도로 비교하며, 후보 순서는 판정이 아니다.
+  restoreMainHighlight();
+}
+</script>
+</body>
+</html>

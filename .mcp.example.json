@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "jelly": {
+      "command": "python",
+      "args": ["/ABSOLUTE/PATH/TO/DecryptVault/jelly_mcp.py"]
+    }
+  }
+}

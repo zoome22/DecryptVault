@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+"""
+pipeline_decrypt.py — 코드화된 파이프라인 복호화기를 "실제 설치 vault"로 실행
+=============================================================================
+MCP 플로우의 마지막(선택) 단계. codify 가 선택된 흐름으로 짠 생성 복호화기를 등록한
+뒤, 사용자가 "실제로 돌려볼래?" 에 동의하면 이 모듈이:
+
+  1) 지갑이 실제로 설치돼 있는지 확인(check_installed)   ← 비밀번호 불필요
+  2) 설치돼 있고 비밀번호를 받으면, 확장 저장소를 읽어 그 생성 복호화기로 복호화
+     (run) 하고 성공 여부만 반환                           ← 평문은 반환/출력하지 않음
+
+안전 원칙:
+  - 평문(시드·니모닉·프라이빗키)은 절대 반환/로그에 담지 않는다. 성공 증거는 평문의
+    SHA-256 앞 12자리 해시로만 보고한다(교차검증 스크립트와 동일 규약).
+  - 비밀번호는 인자로만 받고 어디에도 저장/로그하지 않는다.
+  - 복호화기들의 stdout(print) 은 전부 삼킨다.
+
+설치 vault 리더(wallet_parser/leveldb_reader)는 도구에 포함된 src/ 에서 import 한다
+(도구 자립 — 연구용 정답지 폴더에 의존하지 않는다).
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+import os
+import re
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))   # .../src (이 모듈이 있는 폴더)
+_ROOT = os.path.dirname(_HERE)                        # 레포 루트
+
+
+def _find(*candidates: str) -> str:
+    for c in candidates:
+        if c and os.path.exists(c):
+            return os.path.abspath(c)
+    return os.path.abspath(candidates[-1])
+
+
+# 생성 복호화기 하네스·vault 리더·codify 는 이 모듈과 같은 src/ 아래에 있다.
+for _p in (_HERE, os.path.join(_HERE, "decryptors"), os.path.join(_HERE, "wallet_access")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+# run_decrypt 가 받는 지갑 = 설치 vault 리더가 아는 확장(src/wallet_parser). 연구용 예시
+# 레지스트리(research/wallets.py)가 아니라 도구 자신의 리더 능력으로 정한다(도구 자립).
+import wallet_parser as _wp  # src/ 의 vault 리더
+WALLETS = tuple(_wp.EXT_IDS)
+
+
+def _h(x) -> str | None:
+    """평문의 지문(SHA-256 앞 12자리). 평문 자체는 절대 반환하지 않는다."""
+    if x is None:
+        return None
+    if isinstance(x, str):
+        x = x.encode()
+    elif isinstance(x, (list, tuple)):
+        x = json.dumps(sorted(map(list, x))).encode()
+    elif not isinstance(x, (bytes, bytearray)):
+        x = str(x).encode()
+    return hashlib.sha256(x).hexdigest()[:12]
+
+
+def _quiet(fn, *a, **k):
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            return fn(*a, **k), None
+    except Exception as e:
+        return None, f"{type(e).__name__}: {str(e)[:120]}"
+
+
+def _render_plaintext(pt) -> str:
+    """복호화된 평문(니모닉/키링)을 사람이 읽을 문자열로 렌더한다.
+
+    주의: 반환 문자열은 '비밀 그 자체'다. 절대 run()의 반환 dict(=MCP 채널)나
+    로그/원장에 담지 않는다. 오직 사용자 지정 로컬 파일 또는 사용자가 직접 실행한
+    터미널 출력으로만 내보낸다.
+    """
+    if isinstance(pt, (bytes, bytearray)):
+        text = pt.decode("utf-8", errors="replace")
+    elif isinstance(pt, (list, tuple)):
+        text = "\n".join(str(x) for x in pt)
+    else:
+        text = str(pt)
+
+    # 키링 JSON 의 HD Key Tree 니모닉이 UTF-8 바이트 배열이면 단어로 풀어 맨 위에 넣고,
+    # 원본 JSON 은 아래에 그대로 둔다(사용자 파일 출력용).
+    def _decode_mnemonic(m):
+        if isinstance(m, (list, tuple)) and m and all(isinstance(x, int) for x in m):
+            try:
+                return bytes(m).decode("utf-8")
+            except Exception:
+                return None
+        if isinstance(m, str) and m.strip():
+            return m.strip()
+        return None
+
+    try:
+        parsed = json.loads(text)
+        phrases = []
+        entropy_sources = set()
+        if isinstance(parsed, list):
+            for e in parsed:
+                if not isinstance(e, dict):
+                    continue
+                data = e.get("data") or {}
+                if e.get("type") == "HD Key Tree":
+                    mn = _decode_mnemonic(data.get("mnemonic"))
+                    if mn:
+                        phrases.append(mn)
+                es = data.get("entropySource")
+                if es:
+                    entropy_sources.add(es)
+        # BIP-39 엔트로피(16·20·24·28·32바이트, 정수 배열 또는 {"0": …} 사전)가 있으면 니모닉으로 푼다.
+        for ent in _find_entropy(parsed):
+            try:
+                from cryptolib import bip39_from_entropy  # type: ignore
+                phrases.append(bip39_from_entropy(ent))
+            except Exception:
+                pass
+        if phrases:
+            head = ["# 니모닉 (복호화된 복구 구문)"]
+            for i, ph in enumerate(phrases, 1):
+                head.append(f"[{i}] {ph}")
+            if entropy_sources:
+                head.append(f"# 파생 계정(snap 등)은 위 니모닉에서 나온 멀티체인 주소 "
+                            f"(entropySource {len(entropy_sources)}종).")
+            head.append("\n# ── 원본 키링 JSON ──")
+            return "\n".join(head) + "\n" + text
+    except Exception:
+        pass
+    return text
+
+
+def _find_entropy(o, depth=0) -> list:
+    """평문 JSON 안의 'entropy' 필드 가운데 BIP-39 엔트로피 길이의 바이트열을 모두 찾는다."""
+    out = []
+    if depth > 6:
+        return out
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if k == "entropy":
+                if isinstance(v, dict) and all(str(i) in v for i in range(len(v))):
+                    v = [v[str(i)] for i in range(len(v))]
+                if isinstance(v, list) and len(v) in (16, 20, 24, 28, 32) \
+                        and all(isinstance(x, int) and 0 <= x < 256 for x in v):
+                    out.append(bytes(v))
+            else:
+                out += _find_entropy(v, depth + 1)
+    elif isinstance(o, list):
+        for v in o:
+            out += _find_entropy(v, depth + 1)
+    return out
+
+
+def _per_wallet_path(reveal_file: str, wallet: str) -> str:
+    """reveal 경로에 지갑 이름을 끼워 지갑별 파일로 분리한다(여러 지갑을 같은 경로로 내보내도
+    서로 덮어쓰지 않게). 예: output.txt + metamask → output.metamask.txt, 확장자 없으면
+    output + metamask → output.metamask. 같은 지갑을 다시 돌리면 그 지갑 파일만 갱신된다."""
+    safe = re.sub(r"[^0-9A-Za-z._-]+", "_", (wallet or "wallet").strip()) or "wallet"
+    root, ext = os.path.splitext(reveal_file)
+    return f"{root}.{safe}{ext}" if ext else f"{reveal_file}.{safe}"
+
+
+def _emit_plaintext(wallet: str, pt, reveal_file: str, print_plain: bool) -> str | None:
+    """평문을 파일(기본)·터미널(--print)로만 내보내고, 저장 경로만 돌려준다.
+
+    - reveal_file: 평문을 이 로컬 파일에 UTF-8로 쓴다(디렉터리 자동 생성). 실제 저장 경로는
+      지갑 이름이 끼워진 '지갑별' 파일이고(output.txt → output.<지갑>.txt), 그 실제 경로만
+      반환한다 — 여러 지갑을 같은 reveal 경로로 내보내도 서로 덮어쓰지 않는다.
+    - print_plain: 억제된 stdout이 아니라 '진짜' 터미널로 평문을 출력한다. 사용자가
+      직접 CLI를 실행했을 때만 쓰며, MCP 경유 호출에서는 호출측이 절대 켜지 않는다.
+    평문은 이 함수 밖으로(반환값·로그) 새어 나가지 않는다.
+    """
+    text = _render_plaintext(pt)
+    revealed_to = None
+    if reveal_file:
+        rp = os.path.abspath(_per_wallet_path(reveal_file, wallet))
+        d = os.path.dirname(rp)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        with open(rp, "w", encoding="utf-8") as fh:
+            fh.write(text + ("\n" if not text.endswith("\n") else ""))
+        revealed_to = rp
+    if print_plain:
+        real = sys.__stdout__  # _quiet의 redirect를 우회한 실제 터미널
+        real.write(f"\n===== 복호화 평문 — {wallet} (이 PC 사용자 전용) =====\n")
+        real.write(text + "\n")
+        real.write("=" * 52 + "\n")
+        real.flush()
+    return revealed_to
+
+
+def check_installed() -> dict:
+    """비밀번호 없이, 확장 ID 를 아는 지갑 가운데 이 PC(Chrome 프로필)에 설치된 것(CLI 용).
+    MCP 에서는 run_decrypt 를 비밀번호 없이 부르면 그 지갑의 설치 여부를 돌려준다."""
+    avail = set(_wp.available())
+    return {"installed": {w: (w in avail) for w in WALLETS},
+            "note": "설치=해당 확장의 Local Extension Settings/IndexedDB 에서 LevelDB 가 읽힘."}
+
+
+def storage_shape(target: str) -> dict:
+    """확장 하나(지갑 이름 또는 확장 ID)의 저장소 구조(키와 형식, 값 없음) — 복호화기 record 의 모양."""
+    st, err = _quiet(_wp.storage_record, target)
+    return _wp.shape(st) if st is not None else {"error": err}
+
+
+def _make_attempt(target: str, decryptor_path: str, extractor_path: str = ""):
+    """
+    설치 vault 를 '한 번만' 읽고 생성 복호화기를 '한 번만' 검증·적재해, 비밀번호 후보 하나로
+    복호화하는 함수를 돌려준다 → (attempt(pw) -> (평문_or_None, note), 오류).
+
+    읽기: extractor_path 가 있으면 LLM 이 토대(extractorlib)로 짠 등록 추출기의 출력, 없으면 확장
+          저장소 전체 {저장 키: 값}(wallet_parser.storage_record). 지갑별 추출 규칙은 없다.
+    복호화: codify 가 등록한 생성 복호화기(선택된 흐름에서 LLM 이 짠 코드)만 쓴다. 내장 스킴
+          복호화기는 없다. 그래서 선택·코드 어느 하나가 틀리면 복호화가 실패해 드러난다.
+    """
+    if not decryptor_path:
+        return None, "복호화기가 없다. codify 로 선택된 흐름의 복호화기(decryptor_code)를 먼저 등록하라."
+    from generated_runner import DECRYPTOR, load_path  # type: ignore
+    fn, e = _quiet(load_path, decryptor_path, DECRYPTOR)
+    if fn is None:
+        return None, f"생성 복호화기 적재 실패: {e}"
+    if extractor_path:
+        v, e = _quiet(_wp.extract_generic, target, extractor_path)
+    else:
+        v, e = _quiet(_wp.storage_record, target)
+    if v is None:
+        return None, e
+
+    def attempt(pw):
+        pt, er = _quiet(fn, v, pw)
+        if pt is None:
+            return None, (er or "생성 복호화기 실패(비밀번호 불일치 또는 코드 오류)")
+        return pt, "LLM 생성 복호화기 (선택된 흐름 → 토대 조립, 검증·축소 네임스페이스 실행)"
+    return attempt, None
+
+
+# 'N. 비밀번호' / 'N) 비밀번호' / 'N: 비밀번호' 번호 양식의 앞머리 라벨.
+_LABEL_RE = re.compile(r"^\s*(\d+)\s*[.)\]:]\s+(.*\S)\s*$")
+
+
+def _candidates(password, passwords, password_file) -> list:
+    """단일 비번 / 리스트 / 파일을 (비밀번호, 라벨) 쌍 리스트로.
+
+    라벨은 사용자에게 '몇 번 후보가 맞았는지'만 돌려주기 위한 식별자다. 평문 비밀번호는
+    반환 dict 에 싣지 않으므로(LLM 유출 방지), 사용자는 이 라벨로 자기 파일에서 맞은 줄을
+    찾는다. 파일은 'N. 비밀번호' 번호 양식을 쓰면 그 N 을, 아니면 물리 줄 번호(빈 줄·#
+    주석 포함)를 라벨로 준다. 중복 비밀번호는 먼저 나온 라벨만 남긴다.
+    """
+    out: list = []
+    seen: set[str] = set()
+
+    def _add(p, label):
+        if p is None:
+            return
+        p = p.rstrip("\r\n")
+        if p and p not in seen:
+            seen.add(p)
+            out.append((p, label))
+
+    if password:
+        _add(password, "직접 제공")
+    if passwords:
+        for i, p in enumerate(passwords):
+            _add(p, f"목록 {i + 1}번")
+    if password_file:
+        fp = _find(password_file, os.path.join(_ROOT, password_file))
+        if os.path.exists(fp):
+            with open(fp, encoding="utf-8", errors="replace") as fh:
+                for lineno, line in enumerate(fh, 1):
+                    s = line.strip()
+                    if not s or s.startswith("#"):
+                        continue
+                    m = _LABEL_RE.match(s)
+                    if m:
+                        _add(m.group(2), f"{m.group(1)}번")
+                    else:
+                        _add(s, f"{lineno}번째 줄")
+    return out
+
+
+def run(wallet: str, password: str = "", passwords=None, password_file: str = "",
+        reveal_file: str = "", print_plain: bool = False, decryptor_path: str = "",
+        extractor_path: str = "", ext_id: str = "") -> dict:
+    """
+    실제 설치 vault 로 파이프라인 복호화기를 실행하고 성공 여부만 반환.
+    비밀번호는 단일 값(password), 리스트(passwords), 또는 파일(password_file,
+    한 줄당 하나)로 줄 수 있다 → 레인보우테이블/워드리스트를 순차 시도.
+
+    주의: 지갑 vault 는 salted KDF(PBKDF2/scrypt)라 사전 계산 해시 테이블(진짜 레인보우
+    테이블)은 통하지 않는다. 여기서는 '후보 비밀번호 목록을 하나씩 KDF→복호화로 검증'하는
+    사전식(dictionary) 시도로 동작한다.
+
+    평문 전달(선택): reveal_file 을 주면 복호화 평문(니모닉/키링)을 지갑별 파일로 쓰고
+    (output.txt → output.<지갑>.txt, 여러 지갑 안 겹침) 반환 dict 에는 저장된 실제 '경로'만
+    (revealed_to) 싣는다. print_plain=True 면 실제 터미널로
+    평문을 출력한다(사용자가 CLI 를 직접 실행한 경우 전용). 어느 경우에도 평문 자체는
+    반환 dict·로그·원장에 담기지 않는다.
+    """
+    wallet = (wallet or "").strip().lower()
+    # 확장 ID 를 아는 지갑은 이름으로, 임의 확장은 ext_id 로 읽는다(저장소 전체 record 는 범용).
+    if not ext_id and wallet not in WALLETS:
+        return {"wallet": wallet, "error": f"지원 지갑 아님. {list(WALLETS)} 중 하나. "
+                                           "(임의 확장은 ext_id 로 준다)"}
+    target = ext_id or wallet
+    if not _wp.storage_dirs(target):
+        return {
+            "wallet": wallet,
+            "installed": False,
+            "success": False,
+            "note": "이 PC 의 Chrome 프로필에서 해당 확장 vault 를 찾지 못함 "
+                    "(미설치이거나 다른 프로필/브라우저).",
+        }
+
+    cands = _candidates(password, passwords, password_file)
+    if not cands:
+        return {
+            "wallet": wallet,
+            "installed": True,
+            "success": False,
+            "note": "설치는 확인됨. 복호화를 실행하려면 비밀번호(또는 비밀번호 리스트)가 필요함.",
+        }
+
+    attempt, extract_err = _make_attempt(target, decryptor_path, extractor_path)
+    if attempt is None:
+        return {"wallet": wallet, "installed": True, "success": False, "candidates_total": len(cands),
+                "tried": 0, "note": f"vault 읽기/복호화기 적용 실패: {extract_err}"}
+
+    tried = 0
+    last_note = ""
+    for pw, label in cands:
+        tried += 1
+        pt, note = attempt(pw)
+        last_note = note
+        if pt is not None:
+            # 평문은 파일/터미널로만 내보내고, 여기서는 경로만 받아온다.
+            revealed_to = _emit_plaintext(wallet, pt, reveal_file, print_plain)
+            out = {
+                "wallet": wallet,
+                "installed": True,
+                "success": True,
+                "plaintext_sha256_12": _h(pt),
+                "candidates_total": len(cands),
+                "tried": tried,
+                # 맞은 후보의 '라벨'만 돌려준다(평문 비밀번호는 반환하지 않음 — LLM 유출 방지).
+                # 사용자는 이 번호로 자기 비밀번호 파일에서 맞은 줄을 직접 확인한다.
+                "matched_label": label,
+                "note": note,
+            }
+            if revealed_to:
+                out["revealed_to"] = revealed_to   # 평문이 아니라 '저장 경로'만
+            return out  # 평문은 의도적으로 제외
+
+    return {
+        "wallet": wallet,
+        "installed": True,
+        "success": False,
+        "candidates_total": len(cands),
+        "tried": tried,
+        "note": f"후보 {tried}개 모두 불일치. 마지막 시도 메모: {last_note}",
+        "hint": "맞는 비밀번호가 목록에 없거나 vault 포맷이 예상과 다름.",
+    }
+
+
+if __name__ == "__main__":
+    # 기본: 설치 확인만(비밀번호 불필요).
+    #   python pipeline_decrypt.py                      → 설치된 지갑 목록
+    #   python pipeline_decrypt.py <wallet> <pw>        → 실제 복호화(성공여부/지문만)
+    #   python pipeline_decrypt.py <wallet> --file wl.txt
+    #
+    # 평문 전달:
+    #   (기본)           복호화 평문을 레포의 secrets/output.<지갑>.txt 에 저장(반환엔 경로만)
+    #   --reveal <파일>  저장 경로 변경 / --no-reveal  저장하지 않음
+    #   --print          평문을 이 터미널에 직접 출력 (사용자가 직접 실행할 때만!)
+    #   예) python pipeline_decrypt.py coinbase --file secrets/pw.txt --print
+    #
+    # 경고: --print 는 평문(니모닉·키)을 화면에 띄운다. 자동화 도구(MCP)가 아니라
+    #       사람이 직접, 신뢰된 PC 에서만 사용할 것. 저장 파일도 사용 후 삭제 권장.
+    import argparse
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    ap = argparse.ArgumentParser(description="설치된 지갑 vault 복호화 (평문은 파일/터미널로만 내보냄)")
+    ap.add_argument("wallet", nargs="?", help="metamask|rabby|coinbase|phantom|trust")
+    ap.add_argument("password", nargs="?", default="", help="단일 비밀번호")
+    ap.add_argument("--file", "-f", dest="password_file", default="", help="후보 비밀번호 파일(한 줄당 하나)")
+    _default_reveal = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                   "secrets", "output.txt")
+    ap.add_argument("--reveal", dest="reveal_file", default=_default_reveal,
+                    help="복호화 평문 저장 경로(기본 secrets/output.txt, 지갑별로 output.<지갑>.txt)")
+    ap.add_argument("--no-reveal", dest="no_reveal", action="store_true",
+                    help="복호화 평문을 파일로 저장하지 않음")
+    ap.add_argument("--print", dest="print_plain", action="store_true", help="평문을 이 터미널에 직접 출력")
+    ap.add_argument("--decryptor-file", dest="decryptor_file", default="",
+                    help="codify 가 등록한 생성 복호화기 .py 경로(codify 의 generated_path). 복호화에 필수")
+    ap.add_argument("--extractor-file", dest="extractor_file", default="",
+                    help="범용 추출: LLM 이 토대(extractorlib)로 짠 생성 추출기 .py 경로")
+    ap.add_argument("--ext-id", dest="ext_id", default="",
+                    help="임의 확장 ID(확장 ID 를 아는 5종이 아닐 때). wallet 자리엔 라벨을 준다")
+    args = ap.parse_args()
+
+    if not args.wallet:
+        print(json.dumps(check_installed(), ensure_ascii=False, indent=2))
+    else:
+        res = run(args.wallet, password=args.password, password_file=args.password_file,
+                  reveal_file="" if args.no_reveal else args.reveal_file,
+                  print_plain=args.print_plain,
+                  decryptor_path=args.decryptor_file, extractor_path=args.extractor_file,
+                  ext_id=args.ext_id)
+        # 반환 dict 에는 평문이 없다(지문·경로만). 안전하게 그대로 출력.
+        print(json.dumps(res, ensure_ascii=False, indent=2))

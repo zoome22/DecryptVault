@@ -275,6 +275,27 @@ def codify(llm_json: str, func_id: str, selection_response: str = "", decryptor_
 def _decrypt_next_step(res: dict) -> dict:
     """복호화 뒤 할 일: 사용자에게 결과를 알린다(결과물은 다시 만들지 않는다)."""
     if res.get("success"):
+        # 종결(니모닉까지 복원)이면 성공 안내.
+        if res.get("terminal"):
+            mn = res.get("mnemonic") or {}
+            extra = f" BIP39 니모닉 {mn.get('words')}단어가 확인됐다고({mn.get('how')}) 함께 알리세요." if mn else ""
+            return {"tell_user": "복호화 성공을 알리고 지문 해시·맞은 번호·평문 저장 경로(revealed_to)를 알려 주세요." + extra}
+        # 평문이 다른 레코드를 가리키는 인덱스 → 포인터를 따라 한 단계 더 복호화(2단계 체인).
+        if res.get("vault_indirection"):
+            vi = res["vault_indirection"]
+            keys = ", ".join(r.get("key", "") for r in vi.get("referenced_records", []))
+            return {"follow_pointer": (
+                        "복호화 평문에서 BIP39 니모닉을 찾지 못했고, 평문이 저장소의 다른 암호화 레코드를 "
+                        f"가리키는 인덱스다. 가리킨 레코드: {keys}. 복호화기를 고쳐 그 레코드를 한 번 더 "
+                        "복호화하도록(record 에 저장소 전체가 들어오니 포인터를 따라가면 됨) codify 로 다시 "
+                        "등록하고 run_decrypt 를 다시 부르세요. 그 결과에서 니모닉을 다시 확인합니다."),
+                    "tell_user": "중간 인덱스까지 복호화됐고, 가리키는 실제 vault 레코드를 한 단계 더 복호화하는 중이라고 알리세요."}
+        # 니모닉도 포인터도 없음 → 사용자에게 값 확인 허락을 묻는다(평문은 LLM 에 자동 노출하지 않음).
+        if res.get("needs_user_review"):
+            q = res["needs_user_review"].get("question", "복호화된 값에서 니모닉을 찾지 못했습니다. 이 값을 열어봐도 될까요?")
+            return {"ask_user": q,
+                    "tell_user": (f"복호화는 됐으나 BIP39 니모닉을 찾지 못했다고 알리고, 그대로 물으세요: \"{q}\" "
+                                  "(사용자가 허락하면 revealed_to 경로의 값을 열어 어떤 데이터인지 알려 주세요.)")}
         return {"tell_user": "복호화 성공을 알리고 지문 해시·맞은 번호·평문 저장 경로(revealed_to)를 알려 주세요."}
     if not res.get("installed"):
         return {"tell_user": "이 PC 에서 해당 확장의 vault 를 찾지 못했다고 알리세요."}

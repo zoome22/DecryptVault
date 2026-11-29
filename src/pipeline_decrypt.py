@@ -370,12 +370,48 @@ def run(wallet: str, password: str = "", passwords=None, password_file: str = ""
         if failure is not None:
             failures.append(failure)
         if pt is not None:
-            # 평문은 파일/터미널로만 내보내고, 여기서는 경로만 받아온다.
+            # [VERIFY PATCH] 종결 판정은 BIP39 니모닉을 실제로 찾았는지로 한다(낱말/UTF-8 바이트/
+            # 엔트로피/인덱스 형태 모두 워드리스트로 대조). 못 찾으면 → 포인터 추적(인덱스면 가리킨
+            # 레코드를 다음 단계로) 또는, 가리킬 것도 없으면 사용자에게 값 확인을 묻는다. 값 비노출.
+            mnem = indirection = None
+            need_review = False
+            try:
+                import vault_indirection as _vi  # type: ignore  # (src)
+                mnem = _vi.has_mnemonic(pt)                 # {how, words} 또는 None
+                if mnem is None:
+                    _storage = _wp.storage_record(target)
+                    ind = _vi.detect(pt, _storage)
+                    if ind:
+                        indirection = {
+                            "referenced_records": [
+                                {"key": k, "shape": _wp.shape(_storage[k])} for k in ind["referenced_records"]
+                            ],
+                            "note": "이 복호화 평문에서 BIP39 니모닉을 찾지 못했고, 평문이 다른 저장소 "
+                                    "레코드를 가리키는 인덱스로 보인다. 아래 레코드를 복호화하는 단계를 "
+                                    "복호화기에 이어서 작성하라(record 에 저장소 전체가 들어오므로 포인터를 "
+                                    "따라가 한 번 더 복호화). 그 결과에서 다시 니모닉을 확인한다.",
+                        }
+                    else:
+                        need_review = True
+            except Exception:
+                mnem = indirection = None
+                need_review = False
+            # 평문은 파일로만 내보내고(반환엔 경로만), 사용자 확인용으로 저장해 둔다.
             revealed_to = _emit_plaintext(wallet, pt, reveal_file, print_plain)
+            if mnem is not None:
+                n = f"BIP39 니모닉 {mnem['words']}단어 확인({mnem['how']})."
+                note = f"{_SUCCESS_NOTE} — {n}"
+            elif indirection is not None:
+                note = "인덱스/포인터가 복호화됨(니모닉 아님) — 가리키는 레코드를 한 단계 더 복호화해야 한다."
+            else:
+                note = "복호화는 됐으나 BIP39 니모닉을 찾지 못함 — 이 값을 열어 확인해도 될지 사용자에게 물어야 한다."
             out = {
                 "wallet": wallet,
                 "installed": True,
                 "success": True,
+                # 종결(= 니모닉까지 복원)인지. 인덱스거나 니모닉 미탐이면 아직 아니다.
+                "terminal": mnem is not None,
+                "mnemonic_found": mnem is not None,
                 "plaintext_sha256_12": _h(pt),
                 "candidates_total": len(cands),
                 "tried": tried,
@@ -384,6 +420,16 @@ def run(wallet: str, password: str = "", passwords=None, password_file: str = ""
                 "matched_label": label,
                 "note": note,
             }
+            if mnem is not None:
+                out["mnemonic"] = {"how": mnem["how"], "words": mnem["words"]}   # 값 아님(형태·낱말 수만)
+            if indirection is not None:
+                out["vault_indirection"] = indirection
+            if need_review:
+                out["needs_user_review"] = {
+                    "question": "복호화된 평문에서 BIP39 니모닉을 찾지 못했습니다. 이 값을 열어봐도 될까요? "
+                                "아니면 제가 열어보고 알려드릴까요?",
+                    "plaintext_path": revealed_to or "(저장 안 됨: reveal 경로 지정 필요)",
+                }
             if revealed_to:
                 out["revealed_to"] = revealed_to   # 평문이 아니라 '저장 경로'만
             return out  # 평문은 의도적으로 제외

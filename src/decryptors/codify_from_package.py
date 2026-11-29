@@ -82,9 +82,24 @@ def _name(path, func_id) -> str:
     return f"{pkg_label(path)}__func{func_id}"
 
 
+def _rev_name(path, func_id, n: int) -> str:
+    """n 차 실행(복호화기 리비전)의 파일 이름. n<=1 이면 접미사 없음, n>=2 면 _n 을 붙인다.
+    같은 (패키지·함수)를 서로 다른 코드로 다시 코드화하면 이전 실행 산출물을 덮지 않고
+    _2·_3… 로 나뉜다(원장 집계 키는 언제나 base 이름이라 차수 계산은 그대로)."""
+    base = _name(path, func_id)
+    return base if n <= 1 else f"{base}_{n}"
+
+
+def run_index(path, func_id) -> int:
+    """이 (패키지·함수)로 성공 등록된 서로 다른 복호화기 수(= 현재 실행 차수 n, 최소 1).
+    codify·export_verified_flow·run_decrypt 가 같은 값을 읽어 모든 산출물에 같은 _n 접미사를
+    붙인다 — n 차 실행이 (n-1)차 산출물을 덮어쓰지 않게 한다."""
+    return max(1, len(_revisions(path, func_id)))
+
+
 def generated_path_for(path, func_id) -> str:
-    """이 패키지·선택 함수로 등록되는 생성 복호화기 경로(등록과 같은 규칙)."""
-    return registered_path(_name(path, func_id), DECRYPTOR)
+    """현재(가장 최근) 실행 차수의 생성 복호화기 경로. n 차면 <이름>_n.py."""
+    return registered_path(_rev_name(path, func_id, run_index(path, func_id)), DECRYPTOR)
 
 
 # 복호화기 수정 한도: 처음 등록 뒤 실행 실패 보고를 보고 고쳐 다시 등록할 수 있는 횟수.
@@ -126,7 +141,9 @@ def register_code(path, func_id, decryptor_code: str) -> dict[str, Any]:
         return {"status": "fix_limit_reached", "selected_func": str(func_id), **revision_info(path, func_id),
                 "reason": (f"이 함수의 복호화기는 처음 등록 뒤 {MAX_FIXES}회까지만 고칠 수 있다. 더 고치지 말고 "
                            "마지막 실패 보고(failures)를 사용자에게 알린다.")}
-    reg = register(code, _name(path, func_id), DECRYPTOR)
+    # n 차 실행마다 제 파일(_n)에 등록해 이전 실행 복호화기를 덮어쓰지 않는다.
+    k = prior.index(digest) + 1 if digest in prior else len(prior) + 1
+    reg = register(code, _rev_name(path, func_id, k), DECRYPTOR)
     if not reg["ok"]:
         return {"status": "generated_invalid", "selected_func": str(func_id),
                 "generated_issues": reg["issues"], "allowed_imports": reg["allowed_imports"],

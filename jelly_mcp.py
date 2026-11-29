@@ -380,10 +380,11 @@ def run_decrypt(
                               "issues 를 보고 고쳐 다시 넘기세요."}
         extractor_path = reg["path"]
         extra["extractor_path"] = extractor_path
+    n = CF.run_index(pkg_abs, func_id)   # n 차 실행이면 평문도 output.<지갑>_n.txt 로 분리
     res = PD.run(wallet, password=password, passwords=passwords, password_file=password_file,
                  reveal_file=_abs(reveal_file) if reveal_file else "", print_plain=False,
                  decryptor_path=dpath, extractor_path=_abs(extractor_path) if extractor_path else "",
-                 ext_id=ext_id)
+                 ext_id=ext_id, reveal_suffix=(f"_{n}" if n > 1 else ""))
     res.update({"func_id": str(func_id), "llm_json": pkg_abs, **extra})
     res["revision"] = CF.revision_info(pkg_abs, func_id)
     res["next_step"] = _decrypt_next_step(res)
@@ -489,7 +490,14 @@ def export_verified_flow(
     key = _slug(result.get("wallet_key") or result["title"].split()[0])
     if not key:
         raise ValueError("wallet_key must contain an alphanumeric character")
+    # n 차 실행(복호화기 리비전)이면 모든 산출물에 _n 을 붙여 (n-1)차 산출물을 덮어쓰지 않는다:
+    # verified.json·html 디렉터리·그래프 파일 이름(wallet_key)·출력 접두사 모두 같은 n 을 쓴다.
+    n = CF.run_index(pkg_abs, func)
+    if n > 1:
+        key = f"{key}_{n}"
+        output_prefix = f"{output_prefix}_{n}"
     result["wallet_key"] = key
+    result["run_index"] = n
 
     by_ledger, by_package, declared = _ground_functions(result, pkg)
     grounded = by_ledger | by_package

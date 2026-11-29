@@ -105,16 +105,18 @@ def _render_plaintext(pt) -> str:
     return "\n".join(head) + "\n" + text
 
 
-def _per_wallet_path(reveal_file: str, wallet: str) -> str:
+def _per_wallet_path(reveal_file: str, wallet: str, run_suffix: str = "") -> str:
     """reveal 경로에 지갑 이름을 끼워 지갑별 파일로 분리한다(여러 지갑을 같은 경로로 내보내도
     서로 덮어쓰지 않게). 예: output.txt + metamask → output.metamask.txt, 확장자 없으면
-    output + metamask → output.metamask. 같은 지갑을 다시 돌리면 그 지갑 파일만 갱신된다."""
+    output + metamask → output.metamask. 같은 지갑을 다시 돌리면 그 지갑 파일만 갱신된다.
+    run_suffix(예: "_2")가 있으면 지갑 이름 뒤에 붙여 n 차 실행 평문을 분리한다
+    (output.metamask_2.txt) — (n-1)차 평문을 덮어쓰지 않는다."""
     safe = re.sub(r"[^0-9A-Za-z._-]+", "_", (wallet or "wallet").strip()) or "wallet"
     root, ext = os.path.splitext(reveal_file)
-    return f"{root}.{safe}{ext}" if ext else f"{reveal_file}.{safe}"
+    return f"{root}.{safe}{run_suffix}{ext}" if ext else f"{reveal_file}.{safe}{run_suffix}"
 
 
-def _emit_plaintext(wallet: str, pt, reveal_file: str, print_plain: bool) -> str | None:
+def _emit_plaintext(wallet: str, pt, reveal_file: str, print_plain: bool, run_suffix: str = "") -> str | None:
     """평문을 파일(기본)·터미널(--print)로만 내보내고, 저장 경로만 돌려준다.
 
     - reveal_file: 평문을 이 로컬 파일에 UTF-8로 쓴다(디렉터리 자동 생성). 실제 저장 경로는
@@ -127,7 +129,7 @@ def _emit_plaintext(wallet: str, pt, reveal_file: str, print_plain: bool) -> str
     text = _render_plaintext(pt)
     revealed_to = None
     if reveal_file:
-        rp = os.path.abspath(_per_wallet_path(reveal_file, wallet))
+        rp = os.path.abspath(_per_wallet_path(reveal_file, wallet, run_suffix))
         d = os.path.dirname(rp)
         if d:
             os.makedirs(d, exist_ok=True)
@@ -261,7 +263,7 @@ def _candidates(password, passwords, password_file) -> list:
 
 def run(wallet: str, password: str = "", passwords=None, password_file: str = "",
         reveal_file: str = "", print_plain: bool = False, decryptor_path: str = "",
-        extractor_path: str = "", ext_id: str = "") -> dict:
+        extractor_path: str = "", ext_id: str = "", reveal_suffix: str = "") -> dict:
     """
     실제 설치 vault 로 파이프라인 복호화기를 실행하고 성공 여부만 반환.
     비밀번호는 단일 값(password), 리스트(passwords), 또는 파일(password_file,
@@ -344,7 +346,7 @@ def run(wallet: str, password: str = "", passwords=None, password_file: str = ""
                 mnem = indirection = None
                 need_review = False
             # 평문은 파일로만 내보내고(반환엔 경로만), 사용자 확인용으로 저장해 둔다.
-            revealed_to = _emit_plaintext(wallet, pt, reveal_file, print_plain)
+            revealed_to = _emit_plaintext(wallet, pt, reveal_file, print_plain, reveal_suffix)
             if mnem is not None:
                 n = f"BIP39 니모닉 {mnem['words']}단어 확인({mnem['how']})."
                 note = f"{_SUCCESS_NOTE} — {n}"

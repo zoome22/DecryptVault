@@ -61,9 +61,52 @@ TEMPLATE = """코드 작성 지시문({VERSION})
 """
 
 
+# 번들 밖(WASM) 구현이라 소스로는 의미가 드러나지 않는 API 의 공개 구현 기준 의미.
+# [2]에 실린 소스에 그 호출이 보일 때만 [2] 끝에 붙인다(지갑 이름·함수 id 가 아니라 API 이름으로 판정).
+# 출처: trustwallet/wallet-core 공개 소스.
+BOUNDARY_API_NOTES: tuple[tuple[re.Pattern[str], str], ...] = (
+    # src/interface/TWPBKDF2.cpp — `Data key(dkLen)` 후 trezor-crypto pbkdf2_hmac_sha{256,512}(…, key, dkLen)
+    # (keylen 은 바이트). tests/interface/TWPBKDF2Tests.cpp — dkLen=128 → 128바이트. 헤더 주석의
+    # "bit-length" 는 구현과 다르다.
+    (re.compile(r"\.PBKDF2\.hmacSha(512|256)\s*\("),
+     "`PBKDF2.hmacSha{1}(password, salt, iterations, dkLen)` (wallet-core WASM): PBKDF2-HMAC-SHA{1} 키 유도다"
+     "(MAC 계산·검증이 아니다). password·salt 는 바이트이고 출력은 **dkLen 바이트**다(비트가 아니다. 헤더 주석은 "
+     "bit-length 라고 쓰지만 구현은 `Data key(dkLen)`). [3]의 pbkdf2(password, salt, iterations, dkLen, \"sha{1}\") 와 같다."),
+    # wasm/src/HexCoding.cpp — encode = TW::hexEncoded = hex(data, prefixed=true) → rust tw_encoding
+    # hex::encode(소문자) + "0x". wasm/tests/HexCoding.test.ts — [0x52,0x08] → "0x5208".
+    (re.compile(r"\.HexCoding\.encode\s*\("),
+     "`HexCoding.encode(bytes)` (wallet-core WASM): **\"0x\" 접두가 붙은 소문자 hex 문자열**을 반환한다"
+     "(예: [0x52,0x08] → \"0x5208\"). 이 문자열을 그대로 다음 단계의 입력으로 쓰면 \"0x\" 도 함께 들어간다."),
+    # wasm/src/HexCoding.cpp — decode = parse_hex(s, padLeft=true): 앞의 "0x" 한 번 제거, 홀수 길이는 앞에 0.
+    (re.compile(r"\.HexCoding\.decode\s*\("),
+     "`HexCoding.decode(hex)` (wallet-core WASM): hex 문자열 → 바이트. 앞의 \"0x\" 는 있어도 되고, 홀수 길이면 "
+     "앞에 0 을 채운다. [3]의 from_hex 와 같다(from_hex 는 홀수 길이를 채우지 않는다)."),
+)
+
+
+# record 구조의 str(길이,형식) 표기(wallet_parser.value_format)가 있을 때 [4] 제목에 붙이는 설명.
+FORMAT_TAG = re.compile(r'"str\(\d+,[a-z0-9|-]+\)"')
+FORMAT_NOTE = ("; 문자열은 str(길이,형식) — 형식은 값의 문자 집합·길이로 본 문법상 후보이고 여럿이면 "
+               "'|'로 모두 적었다. base64 는 패딩까지 맞을 때만 적고, 패딩 없는 base64 는 다른 형식으로 "
+               "읽히지 않을 때만 base64-nopad 로 적는다. 16자 미만은 판정하지 않는다")
+
+
+def boundary_api_notes(codes: dict[str, str]) -> list[str]:
+    """func id → 소스 가운데 BOUNDARY_API_NOTES 의 호출이 보이는 것의 의미 메모(보이는 func id 를 붙여)."""
+    notes: dict[str, list[str]] = {}
+    for fid, code in codes.items():
+        for pat, text in BOUNDARY_API_NOTES:
+            for m in pat.finditer(code):
+                note = text.replace("{1}", m.group(1)) if pat.groups else text
+                if fid not in notes.setdefault(note, []):
+                    notes[note].append(fid)
+    return [f"- {n} {{func {', '.join(sorted(f, key=num_key))}}}" for n, f in notes.items()]
+
+
 def flow_sources(pkg: dict[str, Any], cand: Optional[dict[str, Any]], func_id: str,
                  cited: set[str]) -> tuple[str, list[str]]:
-    """선택 후보 cand 의 흐름 함수(선택 지시문과 같은 규칙)와 분석이 가리킨 함수 중 패키지에 소스가 있는 것."""
+    """선택 후보 cand 의 흐름 함수(선택 지시문과 같은 규칙)와 분석이 가리킨 함수 중 패키지에 소스가 있는 것.
+    소스에 번들 밖 API(BOUNDARY_API_NOTES) 호출이 보이면 그 의미 메모를 끝에 붙인다."""
     fid = str(func_id)
     byid = nodes_by_id(pkg)
     el = edges(pkg)
@@ -73,6 +116,10 @@ def flow_sources(pkg: dict[str, Any], cand: Optional[dict[str, Any]], func_id: s
     out = ["호출 관계: " + ("; ".join(f"{a} → {', '.join(bs)}" for a, bs in callees.items()) or "없음")]
     for i in ids:
         out.append(f"### func {i}" + ("  (선택)" if i == fid else "") + f"\n```js\n{code_of(byid, i)}\n```")
+    notes = boundary_api_notes({i: code_of(byid, i) for i in ids})
+    if notes:
+        out.append("### 번들 밖(WASM) API 의 의미 — 공개 구현 기준, 위 소스에 호출이 보이는 것만")
+        out += notes
     return "\n".join(out), ids
 
 
@@ -129,6 +176,8 @@ def build_prompt(*, func_id: str, response: str, shape: Optional[Any] = None,
         if trimmed is not None:
             shape, note = trimmed, ", 분석이 이름을 든 필드를 가진 객체만"
         shape_txt = json.dumps(shape, ensure_ascii=False, indent=1)
+        if FORMAT_TAG.search(shape_txt):
+            note += FORMAT_NOTE
     return (TEMPLATE.replace("{VERSION}", VERSION)
             .replace("{FUNC}", str(func_id))
             .replace("{RESPONSE}", (response or "").strip())

@@ -64,12 +64,14 @@ def _h(x) -> str | None:
 
 
 def _quiet(fn, *a, **k):
+    """stdout 을 삼키고 실행. 실패하면 (None, 예외 클래스 이름) — 메시지는 값이 섞일 수 있어 내지 않는다."""
     buf = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
             return fn(*a, **k), None
     except Exception as e:
-        return None, f"{type(e).__name__}: {str(e)[:120]}"
+        from generated_runner import _public_type_name  # type: ignore
+        return None, _public_type_name(e)
 
 
 def _render_plaintext(pt) -> str:
@@ -219,24 +221,51 @@ def _make_attempt(target: str, decryptor_path: str, extractor_path: str = ""):
           복호화기는 없다. 그래서 선택·코드 어느 하나가 틀리면 복호화가 실패해 드러난다.
     """
     if not decryptor_path:
-        return None, "복호화기가 없다. codify 로 선택된 흐름의 복호화기(decryptor_code)를 먼저 등록하라."
-    from generated_runner import DECRYPTOR, load_path  # type: ignore
-    fn, e = _quiet(load_path, decryptor_path, DECRYPTOR)
-    if fn is None:
-        return None, f"생성 복호화기 적재 실패: {e}"
+        return None, {"stage": "load", "error_type": None,
+                      "note": "복호화기가 없다. codify 로 선택된 흐름의 복호화기(decryptor_code)를 먼저 등록하라."}
+    from generated_runner import DECRYPTOR, ContractError, failure_report, load, validate  # type: ignore
+    with open(decryptor_path, encoding="utf-8") as fh:
+        code = fh.read()
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            fn = load(code, DECRYPTOR)
+    except ContractError:
+        return None, {"stage": "load", "error_type": "ContractError",
+                      "issues": validate(code, DECRYPTOR)["issues"]}
+    except Exception as e:
+        return None, {"stage": "load", **failure_report(e, code, DECRYPTOR)}
     if extractor_path:
         v, e = _quiet(_wp.extract_generic, target, extractor_path)
     else:
         v, e = _quiet(_wp.storage_record, target)
     if v is None:
-        return None, e
+        return None, {"stage": "extract" if extractor_path else "storage_read", "error_type": e}
 
     def attempt(pw):
-        pt, er = _quiet(fn, v, pw)
+        """(평문, None) 또는 (None, 정제된 실패 보고). 보고는 값을 담지 않는다(generated_runner 참고)."""
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                pt = fn(v, pw)
+        except Exception as ex:
+            return None, {"stage": "decrypt", **failure_report(ex, code, DECRYPTOR)}
         if pt is None:
-            return None, (er or "생성 복호화기 실패(비밀번호 불일치 또는 코드 오류)")
-        return pt, "LLM 생성 복호화기 (선택된 흐름 → 토대 조립, 검증·축소 네임스페이스 실행)"
+            return None, {"stage": "decrypt", "error_type": None, "note": "decrypt() 가 None 을 반환"}
+        return pt, None
     return attempt, None
+
+
+_SUCCESS_NOTE = "LLM 생성 복호화기 (선택된 흐름 → 토대 조립, 검증·축소 네임스페이스 실행)"
+_MAX_FAILURE_KINDS = 5
+
+
+def _failure_groups(failures: list) -> list:
+    """후보별 실패 보고를 같은 것끼리 묶어 횟수와 함께(많은 순). 보고에 값이 없으므로 묶음도 같다."""
+    counts: dict[str, int] = {}
+    for f in failures:
+        k = json.dumps(f, ensure_ascii=False, sort_keys=True)
+        counts[k] = counts.get(k, 0) + 1
+    return [{**json.loads(k), "count": n}
+            for k, n in sorted(counts.items(), key=lambda kv: -kv[1])[:_MAX_FAILURE_KINDS]]
 
 
 # 'N. 비밀번호' / 'N) 비밀번호' / 'N: 비밀번호' 번호 양식의 앞머리 라벨.
@@ -325,17 +354,21 @@ def run(wallet: str, password: str = "", passwords=None, password_file: str = ""
             "note": "설치는 확인됨. 복호화를 실행하려면 비밀번호(또는 비밀번호 리스트)가 필요함.",
         }
 
+    from generated_runner import failure_summary  # type: ignore
     attempt, extract_err = _make_attempt(target, decryptor_path, extractor_path)
     if attempt is None:
         return {"wallet": wallet, "installed": True, "success": False, "candidates_total": len(cands),
-                "tried": 0, "note": f"vault 읽기/복호화기 적용 실패: {extract_err}"}
+                "tried": 0, "failure": extract_err,
+                "note": f"vault 읽기/복호화기 적용 실패: {failure_summary(extract_err)}"}
 
     tried = 0
-    last_note = ""
+    failures = []
     for pw, label in cands:
         tried += 1
-        pt, note = attempt(pw)
-        last_note = note
+        pt, failure = attempt(pw)
+        note = _SUCCESS_NOTE
+        if failure is not None:
+            failures.append(failure)
         if pt is not None:
             # 평문은 파일/터미널로만 내보내고, 여기서는 경로만 받아온다.
             revealed_to = _emit_plaintext(wallet, pt, reveal_file, print_plain)
@@ -355,14 +388,19 @@ def run(wallet: str, password: str = "", passwords=None, password_file: str = ""
                 out["revealed_to"] = revealed_to   # 평문이 아니라 '저장 경로'만
             return out  # 평문은 의도적으로 제외
 
+    groups = _failure_groups(failures)
     return {
         "wallet": wallet,
         "installed": True,
         "success": False,
         "candidates_total": len(cands),
         "tried": tried,
-        "note": f"후보 {tried}개 모두 불일치. 마지막 시도 메모: {last_note}",
-        "hint": "맞는 비밀번호가 목록에 없거나 vault 포맷이 예상과 다름.",
+        # 정제된 실패 보고(예외 종류·생성 코드 줄·호출 체인·코드 상수 메시지). 값은 담지 않는다.
+        "failures": groups,
+        "note": (f"후보 {tried}개 모두 불일치. 가장 많은 실패({groups[0]['count']}회): "
+                 f"{failure_summary(groups[0])}") if groups else f"후보 {tried}개 모두 불일치.",
+        "hint": ("모든 후보가 같은 줄의 복호화·인증 단계(예: InvalidTag)에서 실패하면 비밀번호 불일치이거나 "
+                 "그 앞 단계(KDF·키 길이·인코딩)가 틀린 것이다. 다른 단계·예외(TypeError, KeyError 등)면 코드 오류다."),
     }
 
 

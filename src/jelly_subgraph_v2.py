@@ -108,6 +108,10 @@ def load_jelly(path):
     return data
 
 
+import re as _re_patch  # [VERIFY PATCH]
+_ASTRAL_RE = _re_patch.compile("[\U00010000-\U0010FFFF]")  # [VERIFY PATCH]
+
+
 def load_sources(src_dir, file_list):
     src_path = Path(src_dir)
     sources = {}
@@ -116,6 +120,9 @@ def load_sources(src_dir, file_list):
         if candidate.exists():
             try:
                 text  = candidate.read_text(encoding="utf-8", errors="replace")
+                # [VERIFY PATCH] Jelly columns count UTF-16 code units; widen each non-BMP char to two
+                # BMP placeholders so Python string offsets line up with Jelly's columns.
+                text  = _ASTRAL_RE.sub("��", text)
                 lines = text.splitlines()
                 is_bundle = any(len(l) > 100000 for l in lines)
                 sources[idx] = {"lines": lines, "text": text, "is_bundle": is_bundle}
@@ -836,6 +843,65 @@ def resolve_freevar_kdf_params(fid, source, jelly, sources, range_index, cache):
             continue
         vl = _clean_lit(_eval_pow_expr(str(val)))
         if not isinstance(vl, str) or not _re.fullmatch(r'\d+', vl) or _is_noise_crossproc_lit(vl):
+            continue
+        out.append((key, "scope-const", vl))
+    return out
+
+
+# ── [VERIFY PATCH] 정적 속성 상수로 넘긴 KDF 파라미터 ─────────────────────────────
+# 예) hash(v,d){… hmacSha512(p, d, rX.DEFAULT_ITERATIONS, rX.DEFAULT_BIT_KEY_LEN)}  +  rX.DEFAULT_ITERATIONS=2e4
+# 위치 인자로 넘긴 Obj.PROP 의 PROP 이름에 표준 파라미터 이름(iterations·dklen·keylen)이 들어 있고,
+# 함수 근처(±_STATIC_PROP_WINDOW 자)에 Obj.PROP = <숫자> 대입(또는 static PROP = <숫자>)이 하나의 값으로만
+# 있을 때 그 값을 scope-const 로 채택한다. 없거나 값이 갈리면 추측하지 않는다.
+_STATIC_PROP_REF_RE = _re.compile(
+    r'(?<![\w$.])([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)(?![\w$]|\s*\(|\s*=(?!=))')
+_STATIC_PROP_KEYS = (("iterations", "iterations"), ("dklen", "dklen"), ("keylen", "dklen"))
+_STATIC_PROP_WINDOW = 20000
+_STATIC_PROP_NUM = r'([0-9][0-9_.eE+]*(?:\s*(?:\*\*|<<)\s*\d+)?)(?![\w$.])'
+_static_prop_text_cache = {}
+
+
+def _static_prop_param_key(prop):
+    p = prop.lower().replace("_", "")
+    for token, key in _STATIC_PROP_KEYS:
+        if token in p:
+            return key
+    return None
+
+
+def resolve_static_prop_kdf_params(fid, source, jelly, sources):
+    """Obj.PROP 형태로 넘긴 KDF 파라미터를 근처의 정적 대입으로 해결해 (name, 'scope-const', 숫자) 리스트로."""
+    loc = parse_func_location(jelly.get("functions", {}).get(str(fid), ""))
+    if not loc or loc["file_idx"] not in sources:
+        return []
+    fidx = loc["file_idx"]
+    if fidx not in _static_prop_text_cache:
+        starts, acc = [], 0
+        for ln in sources[fidx]["lines"]:
+            starts.append(acc)
+            acc += len(ln) + 1
+        _static_prop_text_cache[fidx] = ("\n".join(sources[fidx]["lines"]), starts)
+    text, starts = _static_prop_text_cache[fidx]
+    at = starts[loc["start_row"] - 1] + loc["start_col"] - 1
+    lo, hi = max(0, at - _STATIC_PROP_WINDOW), min(len(text), at + _STATIC_PROP_WINDOW)
+    out, seen = [], set()
+    for m in _STATIC_PROP_REF_RE.finditer(source):
+        obj, prop = m.group(1), m.group(2)
+        key = _static_prop_param_key(prop)
+        if not key or (obj, prop) in seen:
+            continue
+        seen.add((obj, prop))
+        pats = (r'(?<![\w$.])' + _re.escape(obj) + r'\s*\.\s*' + _re.escape(prop) + r'\s*=(?!=)\s*' + _STATIC_PROP_NUM,
+                r'(?<![\w$.])static\s+' + _re.escape(prop) + r'\s*=\s*' + _STATIC_PROP_NUM)
+        vals = set()
+        for pat in pats:
+            for a in _compile_cached(pat).finditer(text, lo, hi):
+                vals.add(_clean_lit(_eval_pow_expr(a.group(1))))
+        vals.discard(None)
+        if len(vals) != 1:
+            continue
+        vl = vals.pop()
+        if not _re.fullmatch(r'\d+', vl) or _is_noise_crossproc_lit(vl):
             continue
         out.append((key, "scope-const", vl))
     return out
@@ -1704,6 +1770,7 @@ def build_cross_module_edges(jelly, sources):
         for ln in lines:
             starts.append(acc)
             acc += len(ln) + 1
+        starts.append(acc)  # [VERIFY PATCH] row after a trailing newline (Jelly may end a function there)
         texts[fidx] = ("\n".join(lines), starts)
 
     def rc(fidx, off):
@@ -2240,6 +2307,139 @@ def build_helper_callback_edges(jelly, sources, caller_of, callee_of):
     return edges, records
 
 
+# ── [VERIFY PATCH] DI(의존성 주입) 속성 간선 ─────────────────────────────────────
+# TypeScript/esbuild 데코레이터 헬퍼가 남기는 속성 주입 선언
+#     H([inject(Svc)], Target.prototype, "prop", 2)      (__decorate / __decorateClass)
+# 은 런타임에 Target 인스턴스의 this.prop 에 Svc 인스턴스를 넣는다. Jelly 는 이 값을 정적으로
+# 잇지 못해 this.prop.m(…) 호출에서 Svc 의 메서드 m 으로 가는 간선이 없다. 선언과 클래스 본문을
+# 소스 문법으로 읽어 그 간선을 복원한다. 주입 대상이 클래스로 풀리고 그 클래스에 같은 이름의
+# 메서드가 있을 때만 잇는다(토큰·심볼 주입, 생성자 매개변수 주입은 다루지 않는다).
+_DI_PROP_DECL_RE = _re.compile(
+    r'\(\[([^\[\]]{1,300})\]\s*,\s*(' + _JS_ID + r')\.prototype\s*,\s*"(' + _JS_ID + r')"\s*,'
+    r'\s*(?:\d+|void 0|null|undefined)\s*\)')
+_DI_INJECT_ITEM_RE = _re.compile(r'(' + _JS_ID + r')\(\s*(' + _JS_ID + r')\s*\)')
+_DI_CLASS_DEF_RE = _re.compile(
+    r'(?:\bclass\s+(' + _JS_ID + r')|(?<![\w$.])(' + _JS_ID + r')\s*=\s*class\b(?:\s+' + _JS_ID + r')?)'
+    r'(?:\s+extends\b[^{]{0,200})?\s*\{')
+_DI_METHOD_NAME_RE = _re.compile(
+    r'\s*(?:static\s+)?(?:async\s+)?(?:get\s+|set\s+)?\*?\s*(' + _JS_ID + r')\s*\(')
+_DI_CLASS_BODY_LIMIT = 2_000_000
+
+
+def _balanced_close(text, open_idx, limit):
+    """text[open_idx] == '{' 의 짝 '}' 위치(따옴표 보호, _balanced_body 와 같은 규칙). 못 닫으면 None."""
+    body = _balanced_body(text, open_idx, limit=limit)
+    return None if body is None else open_idx + 1 + len(body)
+
+
+def build_di_injection_edges(jelly, sources, caller_of, callee_of):
+    """DI 속성 주입으로 빠진 this.prop.m(…) → Svc.m 간선을 복원한다. 반환: (edge set, records)."""
+    range_index = _build_function_range_index(jelly)
+    fn_index = _function_start_index(jelly)
+
+    texts = {}
+    for fidx, src in sources.items():
+        starts, acc = [], 0
+        for ln in src["lines"]:
+            starts.append(acc)
+            acc += len(ln) + 1
+        starts.append(acc)
+        texts[fidx] = ("\n".join(src["lines"]), starts)
+
+    def rc(fidx, off):
+        starts = texts[fidx][1]
+        r = bisect.bisect_right(starts, off) - 1
+        return r + 1, off - starts[r] + 1
+
+    def off_of(fidx, row, col):
+        return texts[fidx][1][row - 1] + col - 1
+
+    def enclosing(fidx, off):
+        row, col = rc(fidx, off)
+        return _find_enclosing_function(f"{fidx}:{row}:{col}:{row}:{col}", jelly, range_index)
+
+    edges, records = set(), []
+    counts = _defaultdict(int)
+
+    def add(caller, callee, name, fidx, off):
+        caller, callee = str(caller or ""), str(callee)
+        if not caller or caller == callee or callee in callee_of.get(caller, ()) \
+                or (caller, callee) in edges:
+            return
+        row, col1 = rc(fidx, off)
+        edges.add((caller, callee))
+        counts["di_property_injection"] += 1
+        records.append({"caller": caller, "callee": callee, "edge_type": "di_property_injection",
+                        "method": name, "location": f"{fidx}:{row}:{col1 - 1}:{row}:{col1 - 1 + len(name)}"})
+
+    for fidx, (text, _) in texts.items():
+        decls = list(_DI_PROP_DECL_RE.finditer(text))
+        if not decls:
+            continue
+        class_defs = _defaultdict(list)          # 이름 → [(여는 중괄호 위치)]
+        for m in _DI_CLASS_DEF_RE.finditer(text):
+            class_defs[m.group(1) or m.group(2)].append(m.end() - 1)
+        span_cache, method_cache = {}, {}
+
+        def class_span(open_idx):
+            if open_idx not in span_cache:
+                close = _balanced_close(text, open_idx, _DI_CLASS_BODY_LIMIT)
+                span_cache[open_idx] = (open_idx, close) if close else None
+            return span_cache[open_idx]
+
+        def pick_def(name, at, preceding_only):
+            opens = class_defs.get(name) or []
+            before = [o for o in opens if o < at]
+            if before:
+                return before[-1]
+            return None if preceding_only or not opens else min(opens, key=lambda o: abs(o - at))
+
+        def class_methods(open_idx):
+            """클래스 본문의 최상위 메서드 이름 → Jelly 함수 id (Jelly 함수 시작 위치 기준)."""
+            if open_idx in method_cache:
+                return method_cache[open_idx]
+            out = {}
+            span = class_span(open_idx)
+            idx = fn_index.get(fidx)
+            if span and idx:
+                keys, items = idx
+                lo = bisect.bisect_left(keys, rc(fidx, span[0]))
+                hi = bisect.bisect_right(keys, rc(fidx, span[1]))
+                top_end = -1
+                for srow, scol, erow, ecol, fid in items[lo:hi]:
+                    s_off, e_off = off_of(fidx, srow, scol), off_of(fidx, erow, ecol)
+                    if s_off < top_end:          # Jelly 끝 열은 배타적: 붙어 있는 다음 메서드는 끝==시작
+                        continue                 # 다른 메서드 안에 중첩된 함수
+                    top_end = e_off
+                    nm = _DI_METHOD_NAME_RE.match(text, s_off)
+                    if nm and nm.group(1) not in ("function", "constructor"):
+                        out.setdefault(nm.group(1), fid)
+            method_cache[open_idx] = out
+            return out
+
+        for d in decls:
+            target, prop = d.group(2), d.group(3)
+            t_open = pick_def(target, d.start(), preceding_only=True)
+            t_span = class_span(t_open) if t_open is not None else None
+            if not t_span:
+                continue
+            call_re = _compile_cached(r'this\s*\.\s*' + _re.escape(prop) + r'\s*(?:\?\.|\.)\s*(' + _JS_ID + r')\s*\(')
+            calls = [(cm.group(1), cm.start(1)) for cm in call_re.finditer(text, t_span[0], t_span[1])]
+            if not calls:
+                continue
+            for item in _DI_INJECT_ITEM_RE.finditer(d.group(1)):
+                svc = item.group(2)
+                s_open = pick_def(svc, d.start(), preceding_only=False)
+                methods = class_methods(s_open) if s_open is not None else {}
+                for name, off in calls:
+                    callee = methods.get(name)
+                    if callee:
+                        add(enclosing(fidx, off), callee, name, fidx, off)
+
+    print(f"    [*] DI 속성 주입 간선 {dict(counts)} → 간선 {len(edges)}개")
+    return edges, records
+
+
 # 멀티라인 함수 역방향 스캔 상한. 함수 범위는 중첩 구조라 call 을 감싸는 가장
 # 타이트한 함수는 "call 보다 앞서 시작하는 것들 중 start 가 가장 큰 container".
 # 정렬 후 역방향으로 K 개만 보면 충분하다(모듈 wrapper 수만 개 선형 스캔 회피).
@@ -2562,6 +2762,29 @@ def build_flow_story(storage_nodes, key_nodes, decrypt_nodes, roles):
     return story
 
 
+# [VERIFY PATCH] 경계 래퍼: 본문이 `return a.b.c(받은 인자 그대로)` 한 줄뿐인 전달 함수.
+# 콜그래프에 피호출자가 없으면(구현이 번들 JS 밖 — WASM·네이티브·런타임 API) 이 함수가 그 API 를
+# 부르는 마지막 JS 프레임이라, 호출자 쪽 소스에는 보이지 않는 실제 API 이름이 여기에만 있다.
+_FWD_WRAPPER_RE = _re.compile(
+    r'\s*(?:static\s+)?(?:async\s+)?(?:function\b\s*\*?\s*)?(?:' + r'[A-Za-z_$][\w$]*' + r')?\s*'
+    r'\(([^()]*)\)\s*\{\s*return\s+'
+    r'((?:this\.)?[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)\(([^()]*)\)\s*;?\s*\}')
+_FWD_IDENT_RE = _re.compile(r'[A-Za-z_$][\w$]*')
+_FWD_TRAIL_TOL = 2   # get_source 가 함수 끝 뒤 글자를 하나 더 붙여 줄 때가 있어 허용하는 꼬리 길이
+
+
+def forwarding_wrapper_target(src):
+    """src 가 경계 래퍼 형태(인자를 순서 그대로 넘기는 return 한 줄)면 호출 대상 식, 아니면 None."""
+    m = _FWD_WRAPPER_RE.match(src or "")
+    if not m or len((src or "").rstrip()) - m.end() > _FWD_TRAIL_TOL:
+        return None
+    params = [p.strip() for p in m.group(1).split(",") if p.strip()]
+    args = [a.strip() for a in m.group(3).split(",") if a.strip()]
+    if params != args or not all(_FWD_IDENT_RE.fullmatch(p) for p in params):
+        return None
+    return m.group(2)
+
+
 def build_flow_summary(target_funcs, nodes, edges, roles, jelly, sources, param_map=None, callee_of_full=None):
     """Build multiple decrypt hypotheses and report their missing evidence.
 
@@ -2840,6 +3063,10 @@ def build_flow_summary(target_funcs, nodes, edges, roles, jelly, sources, param_
                 fid, src, jelly, sources, _freevar_range_index, _freevar_cache
             ):
                 items.append((name, prov, value, fid))
+        # (1e) [VERIFY PATCH] 정적 속성 상수형 KDF 파라미터: Obj.DEFAULT_ITERATIONS 처럼 위치 인자로 넘긴 상수
+        if not huge:
+            for name, prov, value in resolve_static_prop_kdf_params(fid, src, jelly, sources):
+                items.append((name, prov, value, fid))
         # (2) runtime: 파라미터 이름을 속성으로 읽는 접근(값이 코드에 고정되지 않음).
         #     읽는 대상이 저장 레코드인지 인스턴스 상태인지는 구분하지 않는다.
         if not huge:
@@ -2847,6 +3074,19 @@ def build_flow_summary(target_funcs, nodes, edges, roles, jelly, sources, param_
                 items.append((m.group(1), "runtime", m.group(0), fid))
         _node_params_cache[fid] = items
         return items
+
+    def boundary_wrappers(base_nodes):
+        """[VERIFY PATCH] base_nodes 가 (서브그래프 간선으로) 부르는 경계 래퍼. 전체 콜그래프에서
+        피호출자가 없는 함수만 — 구현이 번들 밖이라 Jelly·간선 보완이 더 따라갈 곳이 없는 경우다."""
+        out = set()
+        for fid in sorted(base_nodes, key=int):
+            for callee in adjacency.get(fid, []):
+                if callee in base_nodes or callee in out or callee not in node_set \
+                        or (fid, callee) not in directed_edges or _full_callees.get(callee):
+                    continue
+                if forwarding_wrapper_target(source_of(callee)):
+                    out.add(callee)
+        return out
 
     def recipe_parameters(candidate_nodes):
         """후보 노드 집합의 암호 파라미터를 출처별로 모은다(literal/runtime/cipher·kdf·mac 등)."""
@@ -2907,6 +3147,12 @@ def build_flow_summary(target_funcs, nodes, edges, roles, jelly, sources, param_
         # 키 재료를 만드는 쪽이어서, 그 형제와 인자 생산자를 후보에 넣는다.
         candidate_nodes = dataflow_closure(candidate_nodes)
 
+        # [VERIFY PATCH] 경계 래퍼: 후보 노드가 부르는 경계 래퍼(번들 밖 API 를 부르는 마지막 JS 프레임)는
+        # 증거(노드·간선·소스)로만 싣는다. 역할 충족·제시 순서·파라미터는 래퍼를 넣기 전 집합으로 계산해
+        # 후보 구성과 순위는 바꾸지 않는다.
+        core_nodes = set(candidate_nodes)
+        candidate_nodes = core_nodes | boundary_wrappers(core_nodes)
+
         candidate_edge_set = set()
         for path in paths:
             candidate_edge_set.update(path_edges(path))
@@ -2914,14 +3160,14 @@ def build_flow_summary(target_funcs, nodes, edges, roles, jelly, sources, param_
             if caller in candidate_nodes and callee in candidate_nodes:
                 candidate_edge_set.add((caller, callee))
 
-        coverage = candidate_roles(candidate_nodes)
+        coverage = candidate_roles(core_nodes)
         missing = [name for name, present in coverage.items() if not present]
         # 역할 충족 수(가중치 없음). 제시 순서에만 쓰고 판정에는 쓰지 않는다.
         evidence_score = sum(1 for present in coverage.values() if present)
-        crypto_parameters = recipe_parameters(candidate_nodes)
+        crypto_parameters = recipe_parameters(core_nodes)
         # vault 출처 식(호출 지점 수준의 '어디에'): 후보 노드들의 traced 인자에서 추출.
         vs_seen = set()
-        for fid in sorted(candidate_nodes, key=int):   # 결정적 순회(위와 같은 이유)
+        for fid in sorted(core_nodes, key=int):   # 결정적 순회(위와 같은 이유)
             traced = (param_map.get(fid, {}) or {}).get("traced", {})
             for label, expr in extract_vault_source(traced):
                 if (label, expr) in vs_seen:
@@ -3191,6 +3437,7 @@ def main():
     for label, step in (
         ("cross-module", lambda: build_cross_module_edges(jelly, sources)),
         ("이름 보존 래퍼·콜백 인자", lambda: build_helper_callback_edges(jelly, sources, caller_of, callee_of)),
+        ("DI 속성 주입", lambda: build_di_injection_edges(jelly, sources, caller_of, callee_of)),  # [VERIFY PATCH]
     ):
         print(f"[*] {label} 엣지 보완 중...")
         step_edges, step_records = step()

@@ -12,8 +12,10 @@ leveldb_reader 로 확장의 storage.local / IndexedDB 를 읽어 저장소 전�
 """
 
 import os
+import re
 import json
 import glob
+import base64
 
 import leveldb_reader as L
 
@@ -213,8 +215,67 @@ def storage_record(wallet_or_id, user_data=None):
     return out
 
 
+# ── 값 형식 판정(값 비노출) ────────────────────────────────────────────────────
+# 문자열 값이 문법상 어떤 인코딩일 수 있는지만 로컬에서 판정한다. 값·디코드 결과는 내보내지 않고
+# 길이와 형식 이름만 낸다. 둘 이상이 문법상 맞으면(예: 길이가 4의 배수인 base58 은 base64 로도
+# 읽힌다) 모두 적는다 — 하나로 정해지지 않는 것을 고르지 않는다. 짧은 값은 낱말(예: "scrypt")과
+# 구분되지 않아 판정하지 않는다.
+_FORMAT_MIN_LEN = 16
+_B58_ALPHABET = frozenset("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
+_HEX_RE = re.compile(r"(?:0x)?[0-9a-fA-F]+")
+_B64_RE = re.compile(r"[A-Za-z0-9+/]+={0,2}")
+_B64URL_RE = re.compile(r"[A-Za-z0-9_-]+={0,2}")
+_NUM_RE = re.compile(r"-?\d+(?:\.\d+)?")
+_UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+_LETTERS_RE = re.compile(r"[A-Za-z]+")
+_B64_NOPAD_RE = re.compile(r"[A-Za-z0-9+/]+")
+
+
+def value_format(s):
+    """문자열 s 가 문법상 맞는 형식 이름들('|' 로 연결, 문자 집합이 좁은 순). 짧으면 None.
+
+    digits(숫자 문자열) · uuid · hex / 0x-hex(짝수 자리) · base58(비트코인 알파벳) ·
+    base64(패딩 포함 4의 배수, 엄격 디코드 성공) · base64url(- 또는 _ 포함, 패딩 없이도 디코드 가능한
+    길이) · base64-nopad(base64 글자뿐이고 앞의 어느 형식도 아닐 때만) · text(글자로만 된 값은 낱말일 수도
+    있어 함께, 어느 인코딩도 아니면 단독).
+    """
+    if len(s) < _FORMAT_MIN_LEN:
+        return None
+    if _NUM_RE.fullmatch(s):
+        return "digits"
+    if _UUID_RE.fullmatch(s):
+        return "uuid"
+    fmts = []
+    if _HEX_RE.fullmatch(s):
+        body = s[2:] if s.startswith("0x") else s
+        if body and len(body) % 2 == 0:
+            fmts.append("0x-hex" if s.startswith("0x") else "hex")
+    if all(c in _B58_ALPHABET for c in s):
+        fmts.append("base58")
+    if len(s) % 4 == 0 and _B64_RE.fullmatch(s):
+        try:
+            base64.b64decode(s, validate=True)
+            fmts.append("base64")
+        except Exception:
+            pass
+    elif ("-" in s or "_" in s) and _B64URL_RE.fullmatch(s) and len(s.rstrip("=")) % 4 != 1:
+        try:
+            base64.urlsafe_b64decode(s.rstrip("=") + "=" * (-len(s.rstrip("=")) % 4))
+            fmts.append("base64url")
+        except Exception:
+            pass
+    elif not fmts and _B64_NOPAD_RE.fullmatch(s) and len(s) % 4 != 1:
+        # 패딩 없는 base64: 영숫자 문자열은 거의 모두 문법상 맞으므로, 위의 어느 형식으로도 읽히지
+        # 않을 때만(예: + / 가 있거나 base58 알파벳 밖 글자 0·O·I·l 포함) 후보로 적는다.
+        fmts.append("base64-nopad")
+    if fmts and _LETTERS_RE.fullmatch(s):
+        fmts.append("text")
+    return "|".join(fmts) or "text"
+
+
 def shape(o, depth=0):
-    """값 없이 구조만(키와 형식). 복호화기 작성 입력·보고용 — 비밀 값은 담지 않는다."""
+    """값 없이 구조만(키와 형식). 복호화기 작성 입력·보고용 — 비밀 값은 담지 않는다.
+    문자열은 str(길이) 또는 str(길이,형식) — 형식은 value_format 의 문법 판정."""
     if isinstance(o, dict):
         if depth >= 4:
             return "{…}"
@@ -222,7 +283,8 @@ def shape(o, depth=0):
     if isinstance(o, list):
         return [shape(o[0], depth + 1), f"×{len(o)}"] if o else []
     if isinstance(o, str):
-        return f"str({len(o)})"
+        fmt = value_format(o)
+        return f"str({len(o)},{fmt})" if fmt else f"str({len(o)})"
     return type(o).__name__
 
 

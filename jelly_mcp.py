@@ -282,8 +282,18 @@ def _decrypt_next_step(res: dict) -> dict:
         return {"tell_user": f"비밀번호 후보가 없습니다. {DEFAULT_PASSWORD_FILE} 에 후보를 적은 뒤 다시 '돌려'라고 "
                              "하면 된다고 알리세요(값을 채팅에 적지 않게)."}
     tried = res.get("tried") or res.get("candidates_total")
-    return {"tell_user": (f"후보 비밀번호 {tried}개가 모두 맞지 않았다고(마지막 메모 note 포함) 알리고, 다른 후보가 "
-                          f"있으면 {DEFAULT_PASSWORD_FILE}(또는 다른 파일)에 적어 다시 돌릴지 물으세요.")}
+    tell = (f"후보 비밀번호 {tried}개가 모두 맞지 않았다고(note 포함) 알리고, 다른 후보가 있으면 "
+            f"{DEFAULT_PASSWORD_FILE}(또는 다른 파일)에 적어 다시 돌릴지 물으세요.")
+    left = (res.get("revision") or {}).get("fixes_left", 0)
+    if left > 0 and (res.get("failures") or res.get("failure")):
+        return {"fix_decryptor": (
+                    f"failures(예외 종류·생성 코드 줄·호출 체인)를 보고 원인이 복호화기 코드라고 판단되면 고쳐서 "
+                    f"codify(llm_json, func_id, decryptor_code=<고친 코드>) 로 다시 등록하고 run_decrypt 를 다시 "
+                    f"부를 수 있다(남은 수정 {left}회). 근거는 code_prompt 의 [2]·[4] 와 이 보고뿐이며, 비밀번호 "
+                    f"불일치로 보이면(모든 후보가 같은 복호화·인증 줄에서 실패) 고치지 말고 사용자에게 알린다."),
+                "tell_user": tell}
+    used_up = left == 0 and (res.get("revision") or {}).get("revision", 0) > 1
+    return {"tell_user": tell + (" 복호화기 수정 한도도 모두 썼다고 알리세요." if used_up else "")}
 
 
 @mcp.tool()
@@ -354,6 +364,7 @@ def run_decrypt(
                  decryptor_path=dpath, extractor_path=_abs(extractor_path) if extractor_path else "",
                  ext_id=ext_id)
     res.update({"func_id": str(func_id), "llm_json": pkg_abs, **extra})
+    res["revision"] = CF.revision_info(pkg_abs, func_id)
     res["next_step"] = _decrypt_next_step(res)
     return res
 

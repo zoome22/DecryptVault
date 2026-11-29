@@ -32,8 +32,9 @@ from __future__ import annotations
 
 import ast
 import sys
+import traceback
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Optional
 
 _HERE = Path(__file__).resolve().parent          # .../src/decryptors
 _BASE = _HERE.parent.parent                       # 레포 루트
@@ -195,6 +196,91 @@ def load_path(path: str, spec: dict):
 def run(code: str, args: tuple, spec: dict) -> Any:
     """한 번 실행(load 후 호출). 결과 반환(평문/레코드는 로그 안 함)."""
     return load(code, spec)(*args)
+
+
+# ── 정제된 실패 보고 ──────────────────────────────────────────────────────────
+# 실패를 LLM 에 돌려줄 때 예외 메시지를 그대로 내지 않는다. 메시지에는 실행 중의 값(비밀번호·
+# 평문·vault 값)이 섞일 수 있다(예: int(password) 의 ValueError, 평문 JSON 키의 KeyError).
+# 보고에는 실행 전에 정해진 것만 싣는다: 예외 클래스 이름(import 가능한 실제 클래스), 생성 코드의
+# 줄 번호와 그 줄의 코드, 그 줄 아래 호출 체인의 함수 이름, 그리고 생성 코드 안의 문자열 상수와
+# 정확히 같은 메시지(예: assert False, "미확인: …" / KeyError("vault")). 어느 것도 실행 중 값에서
+# 만들어지지 않으므로 평문·비밀번호가 섞일 수 없다(어느 줄에서 실패했는지라는 사실만 드러난다).
+_REPORT_CODE_LINE = 200
+_REPORT_CHAIN = 3
+
+
+def _code_strings(code: str) -> set[str]:
+    try:
+        tree = ast.parse(code or "")
+    except SyntaxError:
+        return set()
+    return {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+
+
+def _public_type_name(exc: BaseException) -> str:
+    """예외 클래스 이름. 모듈에서 그 이름으로 다시 찾히는 실제 클래스만 쓴다(실행 중 type() 으로
+    만든 클래스는 이름에 값을 담을 수 있으므로 건너뛰고 그 기반 클래스 이름을 쓴다)."""
+    for cls in type(exc).__mro__:
+        mod = sys.modules.get(getattr(cls, "__module__", "") or "")
+        if mod is not None and getattr(mod, cls.__name__, None) is cls and cls.__name__.isidentifier():
+            return cls.__name__
+    return "Exception"
+
+
+def failure_report(exc: BaseException, code: str, spec: dict) -> dict[str, Any]:
+    """생성 코드 실행 실패의 정제된 보고(위 원칙). 값은 담지 않는다."""
+    gen = f"<generated_{spec['func']}>"
+    frames = traceback.extract_tb(exc.__traceback__)
+    idx = max((i for i, f in enumerate(frames) if f.filename == gen), default=None)
+    out: dict[str, Any] = {"error_type": _public_type_name(exc), "line": None, "code_line": None,
+                           "call_chain": [], "message": None}
+    if idx is not None:
+        line = frames[idx].lineno
+        lines = (code or "").splitlines()
+        out["line"] = line
+        if line and 0 < line <= len(lines):
+            out["code_line"] = lines[line - 1].strip()[:_REPORT_CODE_LINE]
+        out["call_chain"] = [f"{Path(f.filename).stem}.{f.name}" for f in frames[idx + 1:]][-_REPORT_CHAIN:]
+    consts = _code_strings(code)
+    for cand in [str(exc)] + [a for a in getattr(exc, "args", ()) if isinstance(a, str)]:
+        if cand and cand in consts:
+            out["message"] = cand[:_REPORT_CODE_LINE]
+            break
+    return out
+
+
+def failure_summary(f: dict[str, Any]) -> str:
+    """정제된 보고 한 줄 요약(보고에 든 것만 쓴다)."""
+    if f.get("issues"):
+        return f"{f.get('stage', '')} 실패: " + "; ".join(f["issues"])[:_REPORT_CODE_LINE]
+    s = f"{f.get('error_type') or '실패'}"
+    if f.get("line"):
+        s += f" @ {f.get('stage', 'run')} line {f['line']}: {f.get('code_line') or ''}"
+    if f.get("call_chain"):
+        s += f" → {' → '.join(f['call_chain'])}"
+    if f.get("message"):
+        s += f" ({f['message']})"
+    if f.get("note"):
+        s += f" — {f['note']}"
+    return s
+
+
+def run_checked(code: str, args: tuple, spec: dict) -> tuple[Any, Optional[dict[str, Any]]]:
+    """load → 호출. (결과, None) 또는 (None, 정제된 실패 보고). 결과(평문)는 보고에 넣지 않는다.
+    stage: load(계약·안전 검증 또는 모듈 실행) / run(계약 함수 실행)."""
+    try:
+        fn = load(code, spec)
+    except ContractError:
+        return None, {"stage": "load", "error_type": "ContractError", "issues": validate(code, spec)["issues"]}
+    except Exception as e:  # noqa: BLE001 — 모듈 최상위 실행 실패
+        return None, {"stage": "load", **failure_report(e, code, spec)}
+    try:
+        res = fn(*args)
+    except Exception as e:  # noqa: BLE001
+        return None, {"stage": "run", **failure_report(e, code, spec)}
+    if res is None:
+        return None, {"stage": "run", "error_type": None, "note": f"{spec['func']}() 가 None 을 반환"}
+    return res, None
 
 
 # ── 쓰임별 래퍼 ───────────────────────────────────────────────────────────────

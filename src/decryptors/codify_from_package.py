@@ -13,9 +13,12 @@ codify 는 LLM 이 고른 함수의 흐름(selection_protocol.flow_functions)을
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import sys
 from collections import defaultdict
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 try:   # Windows cp949 콘솔에서 유니코드 출력 크래시 방지.
@@ -84,13 +87,55 @@ def generated_path_for(path, func_id) -> str:
     return registered_path(_name(path, func_id), DECRYPTOR)
 
 
+# 복호화기 수정 한도: 처음 등록 뒤 실행 실패 보고를 보고 고쳐 다시 등록할 수 있는 횟수.
+# 같은 패키지·함수로 등록된 서로 다른 코드(SHA-256)의 수로 센다(같은 코드 재등록은 세지 않음).
+# 원장: out/log/codify_revisions.jsonl — 사람이 이 파일에서 해당 줄을 지우면 초기화된다.
+MAX_FIXES = 2
+_REVISION_LEDGER = os.path.join(os.path.dirname(os.path.dirname(_HERE)), "out", "log", "codify_revisions.jsonl")
+
+
+def _revisions(path, func_id) -> list[str]:
+    """이 패키지·함수로 등록된 코드 해시(등록 순, 중복 제거)."""
+    key = _name(path, func_id)
+    seen: list[str] = []
+    if os.path.exists(_REVISION_LEDGER):
+        with open(_REVISION_LEDGER, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("name") == key and r.get("sha256") not in seen:
+                    seen.append(r.get("sha256"))
+    return seen
+
+
+def revision_info(path, func_id) -> dict[str, Any]:
+    """{revision: 등록된 서로 다른 코드 수, fixes_left: 남은 수정 횟수}."""
+    n = len(_revisions(path, func_id))
+    return {"revision": n, "max_fixes": MAX_FIXES, "fixes_left": max(0, MAX_FIXES - max(0, n - 1))}
+
+
 def register_code(path, func_id, decryptor_code: str) -> dict[str, Any]:
     """생성 복호화기를 계약·안전 검증(한 번)하고 등록한다. path 는 패키지 경로(후보 확인은 호출측).
-    반환: {status: ok|generated_invalid, generated_path, generated_issues}"""
-    reg = register(decryptor_code or "", _name(path, func_id), DECRYPTOR)
+    반환: {status: ok|generated_invalid|fix_limit_reached, generated_path, generated_issues, revision…}"""
+    code = decryptor_code or ""
+    digest = hashlib.sha256(code.encode("utf-8")).hexdigest()
+    prior = _revisions(path, func_id)
+    if digest not in prior and len(prior) > MAX_FIXES:
+        return {"status": "fix_limit_reached", "selected_func": str(func_id), **revision_info(path, func_id),
+                "reason": (f"이 함수의 복호화기는 처음 등록 뒤 {MAX_FIXES}회까지만 고칠 수 있다. 더 고치지 말고 "
+                           "마지막 실패 보고(failures)를 사용자에게 알린다.")}
+    reg = register(code, _name(path, func_id), DECRYPTOR)
     if not reg["ok"]:
         return {"status": "generated_invalid", "selected_func": str(func_id),
                 "generated_issues": reg["issues"], "allowed_imports": reg["allowed_imports"],
                 "reason": "decryptor_code 가 계약(def decrypt(record, password))·안전 검증을 통과하지 "
                           "못했다. issues 를 보고 고쳐 다시 넘긴다."}
-    return {"status": "ok", "selected_func": str(func_id), "generated_path": reg["path"]}
+    if digest not in prior:
+        os.makedirs(os.path.dirname(_REVISION_LEDGER), exist_ok=True)
+        with open(_REVISION_LEDGER, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"name": _name(path, func_id), "sha256": digest,
+                                 "ts": datetime.now(timezone.utc).isoformat(timespec="seconds")}) + "\n")
+    return {"status": "ok", "selected_func": str(func_id), "generated_path": reg["path"],
+            **revision_info(path, func_id)}

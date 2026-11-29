@@ -47,3 +47,9 @@ __pycache__/
 .vscode/
 .idea/
 .ruff_cache/
+
+# ── 날짜별 로컬 백업/번들 (재생성 가능·평문 포함 가능 — 커밋 금지) ──────────
+out_prev_*/
+paper_bundle_*/
+# 로컬 에이전트 설정
+.codex/

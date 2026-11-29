@@ -81,81 +81,28 @@ def _render_plaintext(pt) -> str:
     로그/원장에 담지 않는다. 오직 사용자 지정 로컬 파일 또는 사용자가 직접 실행한
     터미널 출력으로만 내보낸다.
     """
-    if isinstance(pt, (bytes, bytearray)):
-        text = pt.decode("utf-8", errors="replace")
-    elif isinstance(pt, (list, tuple)):
-        text = "\n".join(str(x) for x in pt)
-    else:
-        text = str(pt)
-
-    # 키링 JSON 의 HD Key Tree 니모닉이 UTF-8 바이트 배열이면 단어로 풀어 맨 위에 넣고,
-    # 원본 JSON 은 아래에 그대로 둔다(사용자 파일 출력용).
-    def _decode_mnemonic(m):
-        if isinstance(m, (list, tuple)) and m and all(isinstance(x, int) for x in m):
-            try:
-                return bytes(m).decode("utf-8")
-            except Exception:
-                return None
-        if isinstance(m, str) and m.strip():
-            return m.strip()
-        return None
-
+    # 복호화기 반환형(bytes·JSON 문자열·dict·list)을 하나의 구조로 맞춘 뒤(판정과 같은 정규화),
+    # 구조면 JSON 으로 쓴다(Python repr 로 쓰지 않는다). 니모닉은 형태(낱말·UTF-8 바이트·엔트로피·
+    # 워드 인덱스)와 무관하게 워드리스트로 대조해 낱말로 풀어 맨 위에 넣고, 원본은 아래에 둔다.
+    # 지갑·필드 이름에 의존하지 않는다.
     try:
-        parsed = json.loads(text)
-        phrases = []
-        entropy_sources = set()
-        if isinstance(parsed, list):
-            for e in parsed:
-                if not isinstance(e, dict):
-                    continue
-                data = e.get("data") or {}
-                if e.get("type") == "HD Key Tree":
-                    mn = _decode_mnemonic(data.get("mnemonic"))
-                    if mn:
-                        phrases.append(mn)
-                es = data.get("entropySource")
-                if es:
-                    entropy_sources.add(es)
-        # BIP-39 엔트로피(16·20·24·28·32바이트, 정수 배열 또는 {"0": …} 사전)가 있으면 니모닉으로 푼다.
-        for ent in _find_entropy(parsed):
-            try:
-                from cryptolib import bip39_from_entropy  # type: ignore
-                phrases.append(bip39_from_entropy(ent))
-            except Exception:
-                pass
-        if phrases:
-            head = ["# 니모닉 (복호화된 복구 구문)"]
-            for i, ph in enumerate(phrases, 1):
-                head.append(f"[{i}] {ph}")
-            if entropy_sources:
-                head.append(f"# 파생 계정(snap 등)은 위 니모닉에서 나온 멀티체인 주소 "
-                            f"(entropySource {len(entropy_sources)}종).")
-            head.append("\n# ── 원본 키링 JSON ──")
-            return "\n".join(head) + "\n" + text
+        import vault_indirection as _vi  # type: ignore  # (src)
+        obj = _vi.as_object(pt)
+        phrases = _vi.mnemonic_phrases(obj)
     except Exception:
-        pass
-    return text
-
-
-def _find_entropy(o, depth=0) -> list:
-    """평문 JSON 안의 'entropy' 필드 가운데 BIP-39 엔트로피 길이의 바이트열을 모두 찾는다."""
-    out = []
-    if depth > 6:
-        return out
-    if isinstance(o, dict):
-        for k, v in o.items():
-            if k == "entropy":
-                if isinstance(v, dict) and all(str(i) in v for i in range(len(v))):
-                    v = [v[str(i)] for i in range(len(v))]
-                if isinstance(v, list) and len(v) in (16, 20, 24, 28, 32) \
-                        and all(isinstance(x, int) and 0 <= x < 256 for x in v):
-                    out.append(bytes(v))
-            else:
-                out += _find_entropy(v, depth + 1)
-    elif isinstance(o, list):
-        for v in o:
-            out += _find_entropy(v, depth + 1)
-    return out
+        obj, phrases = pt, []
+    if isinstance(obj, (dict, list)):
+        text = json.dumps(obj, ensure_ascii=False, indent=2)
+    elif isinstance(obj, (bytes, bytearray)):
+        text = obj.decode("utf-8", errors="replace")
+    else:
+        text = str(obj)
+    if not phrases:
+        return text
+    head = ["# 니모닉 (복호화된 복구 구문)"]
+    head += [f"[{i}] {ph}" for i, ph in enumerate(phrases, 1)]
+    head.append("\n# ── 원본 평문 ──")
+    return "\n".join(head) + "\n" + text
 
 
 def _per_wallet_path(reveal_file: str, wallet: str) -> str:

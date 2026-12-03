@@ -131,12 +131,13 @@ def flow_functions(c: dict[str, Any], edges: list[tuple[str, str]]) -> set[str]:
 
 
 def render_candidates(pkg: dict[str, Any], jelly: Optional[str] = None,
-                      src_dir: Optional[str] = None) -> str:
-    """라이브러리 표시가 없는 후보를 '## 후보' 절로 그리고, 표시 후보는 한 줄로 알린다."""
+                      src_dir: Optional[str] = None, include_libs: bool = False) -> str:
+    """라이브러리 표시가 없는 후보를 '## 후보' 절로 그리고, 표시 후보는 한 줄로 알린다.
+    include_libs=True(2단계 선택)면 라이브러리 표시 후보도 카드로 싣고 순위(rank)·표시를 함께 적는다."""
     cands = pkg.get("decrypt_candidates", [])
     byid = nodes_by_id(pkg)
-    keep = [c for c in cands if not _is_library(c)]
-    libs = [c for c in cands if _is_library(c)]
+    keep = [c for c in cands if include_libs or not _is_library(c)]
+    libs = [] if include_libs else [c for c in cands if _is_library(c)]
     missing = [str(c["decrypt_function_id"]) for c in keep if not code_of(byid, str(c["decrypt_function_id"]))]
     snips = _snippets(missing, jelly, src_dir)
     lines = ["## 후보\n"]
@@ -154,28 +155,34 @@ def render_candidates(pkg: dict[str, Any], jelly: Optional[str] = None,
                 seen.add(item)
                 cps.append(item)
         code = code_of(byid, fid) or (snips.get(fid) or "").strip()[:SNIPPET_CHARS]
-        lines.append(f"### func {fid}")
+        if include_libs:
+            flag = "·".join(k for k in LIB_FLAGS if c.get(k))
+            tag = f" [{flag}]" if flag else ""
+            lines.append(f"### func {fid} (순위 {c.get('rank')}, 상태 {c.get('status')}{tag})")
+        else:
+            lines.append(f"### func {fid}")
         if cps:
             lines.append(f"- 파라미터(값@함수): {'; '.join(cps)}")
         lines.append("```js\n" + (code or "(소스 추출 실패)") + "\n```\n")
     return "\n".join(lines).rstrip()
 
 
-def candidate_flows(pkg: dict[str, Any]) -> dict[str, set[str]]:
-    """라이브러리 표시가 없는 후보마다 흐름 함수 집합(후보 자신 포함). 지시문·집계가 함께 쓴다."""
+def candidate_flows(pkg: dict[str, Any], include_libs: bool = False) -> dict[str, set[str]]:
+    """후보마다 흐름 함수 집합(후보 자신 포함). 지시문·집계가 함께 쓴다.
+    include_libs=True(2단계 선택)면 라이브러리 표시 후보(내부 keystore 복호화기)도 포함한다."""
     el = edges(pkg)
     return {str(c["decrypt_function_id"]): flow_functions(c, el)
-            for c in pkg.get("decrypt_candidates", []) if not _is_library(c)}
+            for c in pkg.get("decrypt_candidates", []) if include_libs or not _is_library(c)}
 
 
-def render_flow(pkg: dict[str, Any]) -> str:
+def render_flow(pkg: dict[str, Any], include_libs: bool = False) -> str:
     """후보별 흐름 함수·호출 관계(합집합 한 번)·흐름 함수 소스(후보가 아닌 함수만 한 번씩)."""
     cand_ids = {str(c["decrypt_function_id"]) for c in pkg.get("decrypt_candidates", [])}
     byid = nodes_by_id(pkg)
     lines = ["## 후보별 흐름 함수"]
     union: set[str] = set()
     shared: list[str] = []
-    for fid, flow in candidate_flows(pkg).items():
+    for fid, flow in candidate_flows(pkg, include_libs).items():
         union |= flow
         members = sorted(flow - {fid}, key=num_key)
         lines.append(f"- func {fid}: {', '.join(members) if members else '없음'}")
@@ -214,3 +221,70 @@ def build_prompt_for(pkg: dict[str, Any]) -> str:
 
 def build_prompt_from_file(llm_json: str) -> str:
     return build_prompt_for(json.loads(Path(llm_json).read_text(encoding="utf-8")))
+
+
+# ── 2단계 선택(vault indirection) ────────────────────────────────────────────
+# 1단계 복호화 평문이 종결 시드가 아니라 저장소의 다른 암호화 레코드를 가리키는 포인터일 때,
+# 그 '내부 레코드'를 복호화하는 함수를 후보에서 '새로' 고르고 분석하는 지시문이다. 1단계 선택과
+# 달리 (1) 과제가 포인터가 가리킨 내부 레코드로 좁혀지고, (2) 기준이 흐름완결성이 아니라 '내부
+# 레코드 암호 스킴 일치'이며, (3) 1단계에서 라이브러리로 제외된 후보(외부 keystore 가져오기 =
+# 내부 keystore 복호화기)도 후보에 포함된다. 분석은 ⑤~⑧(1단계 ①~④에 이어지는 역할 순서)로 쓴다.
+VERSION_STAGE2 = "v12-stage2"
+
+STAGE2_TEMPLATE = """증거 패키지만 근거로 판단한다.
+
+[맥락] 1단계 복호화 평문이 최종 니모닉이 아니라 저장소의 다른 암호화 레코드를 가리키는 '포인터'였다(vault indirection). 1단계 함수는 이미 정해졌고, 이제 그 포인터가 가리킨 '내부 레코드'를 복호화하는 함수를 후보에서 새로 고르고 분석한다.
+
+[과제] 포인터가 가리킨 내부 레코드(아래 [내부 레코드 구조])를 복호화하는 함수 하나를 후보에서 고르고, 그 복호화 흐름(⑤~⑧)을 분석한다. 내부 레코드는 Web3 keystore v3 / wallet-core StoredKey 형식이 흔하다: crypto{cipher, cipherparams.iv, ciphertext, kdf, kdfparams, mac}.
+
+[기준] 1단계는 외부 vault 복호화 흐름의 완결성(네 단계 충족)으로 골랐다. 2단계는 '내부 레코드 암호 스킴 일치'로 고른다: 내부 레코드의 crypto.cipher·crypto.kdf(아래 구조)와 같은 암호·KDF를 수행하는 후보가 2단계 복호화 함수다. 1단계에서 라이브러리 표시(JSON_wallet=외부 keystore 가져오기)로 제외했던 후보도 2단계에서는 '내부 keystore 레코드 복호화기'가 될 수 있으므로 후보에 포함했다. 후보마다 파라미터(cipher·kdf)와 소스로 내부 레코드 스킴과의 일치를 비교해 가장 잘 맞는 하나를 고른다.
+
+[내부 레코드 구조]
+{INNER_RECORD}
+
+[출력]
+이유: 한 문장(왜 이 후보가 내부 레코드를 복호화하는지)
+분석: 아래 네 단계를 한 줄씩, 코드로 옮길 수 있게 구체적으로 쓰고 줄 끝에 그 일을 하는 함수를 {func <id>}로 적는다. 증거에 없으면 '미확인'.
+⑤내부 레코드 로드: 포인터가 가리킨 레코드의 필드·인코딩(hex/base64)
+⑥KDF: KDF 이름, 파라미터 값과 출처(레코드 kdfparams), 유도 키의 분할(cipher 키/MAC 키)
+⑦복호화: 암호·모드, IV, MAC 검증(예: keccak256(MAC키‖ciphertext)==mac)
+⑧평문 해석: 내부 평문 형식과 꺼내는 최종 값(BIP39 니모닉)
+select=<func id>
+kdf=<KDF 또는 미확인>
+cipher=<암호·모드 또는 미확인>
+
+---- 증거 패키지(2단계: 전체 후보) ----
+{CANDIDATES}
+
+{FLOW}
+----
+"""
+
+
+def _render_inner_record(referenced_records: Optional[list]) -> str:
+    """포인터가 가리킨 내부 레코드의 키·형태(값 제외)를 그린다. run_decrypt 의
+    vault_indirection.referenced_records([{key, shape}])를 그대로 넣는다. 없으면 일반형 설명."""
+    if not referenced_records:
+        return ("(1단계 run_decrypt 결과의 vault_indirection.referenced_records 를 참고. 일반형: "
+                "crypto{cipher: str, cipherparams{iv: str}, ciphertext: str, kdf: str, "
+                "kdfparams{dklen, n, p, r, salt}, mac: str} — 값은 hex/base64, 모두 레코드에서 읽음.)")
+    out: list[str] = []
+    for r in referenced_records:
+        out.append(f"key: {r.get('key')}")
+        out.append("shape:")
+        out.append(json.dumps(r.get("shape"), ensure_ascii=False, indent=2))
+    return "\n".join(out)
+
+
+def build_stage2_prompt(pkg: dict[str, Any], referenced_records: Optional[list] = None,
+                        jelly: Optional[str] = None, src_dir: Optional[str] = None) -> str:
+    """2단계(vault indirection) 선택·분석 지시문 전문. 라이브러리 표시 후보도 카드로 싣는다."""
+    return (STAGE2_TEMPLATE
+            .replace("{INNER_RECORD}", _render_inner_record(referenced_records))
+            .replace("{CANDIDATES}", render_candidates(pkg, jelly, src_dir, include_libs=True))
+            .replace("{FLOW}", render_flow(pkg, include_libs=True)))
+
+
+def build_stage2_prompt_for(pkg: dict[str, Any], referenced_records: Optional[list] = None) -> str:
+    inputs = pkg.get("inputs") or {}
+    return build_stage2_prompt(pkg, referenced_records, inputs.get("jelly"), inputs.get("src_dir"))

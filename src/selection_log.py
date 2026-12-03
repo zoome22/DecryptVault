@@ -76,9 +76,11 @@ def parse(response: str) -> dict[str, Optional[str]]:
 
 
 # 분석 줄: 네 단계 ①~④(라운드 표기 ②-2·③-2) 머리, 줄 끝 {func a, b}.
-_STAGE = re.compile(r"^\s*([①②③④])(?:\s*-\s*(\d+))?\s*[^\n]*$", re.M)
+_STAGE = re.compile(r"^\s*([①②③④⑤⑥⑦⑧])(?:\s*-\s*(\d+))?\s*[^\n]*$", re.M)
 _FUNCS = re.compile(r"\{\s*func\s*([^}]*)\}", re.I)
-SLOT_KIND = {"①": "storage", "②": "kdf", "③": "decrypt", "④": "verify"}
+# ①~④: 1단계(외부 vault) 흐름. ⑤~⑧: 2단계(포인터가 가리킨 내부 레코드) 흐름 — 같은 역할 순서.
+SLOT_KIND = {"①": "storage", "②": "kdf", "③": "decrypt", "④": "verify",
+             "⑤": "storage", "⑥": "kdf", "⑦": "decrypt", "⑧": "verify"}
 
 
 def parse_stages(response: str, known_ids: Optional[set] = None) -> dict[str, Any]:
@@ -95,7 +97,7 @@ def parse_stages(response: str, known_ids: Optional[set] = None) -> dict[str, An
         funcs = [x.strip().lstrip("func").strip() for x in funcs]
         funcs = [x for x in funcs if x]
         text = _FUNCS.sub("", line).strip()
-        body = re.sub(r"^[①②③④](?:\s*-\s*\d+)?\s*", "", text)
+        body = re.sub(r"^[①②③④⑤⑥⑦⑧](?:\s*-\s*\d+)?\s*", "", text)
         status = "미확인" if "미확인" in body.split(":", 1)[-1][:12] else (
             "없음" if body.split(":", 1)[-1].strip().startswith("없음") else "ok")
         stages.append({"slot": slot, "round": rnd, "kind": SLOT_KIND[slot], "text": body,

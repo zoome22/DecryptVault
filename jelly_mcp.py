@@ -200,6 +200,49 @@ def get_function_source(func_id: str, llm_json: str) -> dict[str, Any]:
     return {"func_id": func_id, "location": loc_str, "file": file_name, "snippet": snippet[:6000]}
 
 
+# ── 도구 2-b: 2단계 선택 (vault indirection → 내부 레코드 복호화기 선택·분석) ────
+@mcp.tool()
+def stage2_select(llm_json: str, referenced_records: Optional[list] = None,
+                  selection_response: str = "", model: str = "") -> dict[str, Any]:
+    """
+    1단계 run_decrypt 결과가 vault indirection(평문이 포인터)일 때, 포인터가 가리킨 '내부 레코드'를
+    복호화하는 함수를 후보에서 **새로** 고르고 ⑤~⑧ 흐름을 분석하기 위한 2단계 선택 지시문을 낸다.
+    1단계 선택과 달리 과제가 내부 레코드로 좁혀지고, 기준이 '내부 레코드 암호 스킴 일치'이며,
+    1단계에서 라이브러리(JSON_wallet=외부 keystore 가져오기)로 제외된 후보도 2단계 후보에 포함된다.
+
+    두 번 부른다(1단계 extract_subgraph→codify 와 같은 두 호출 방식).
+    1) stage2_select(llm_json, referenced_records=<run_decrypt 결과의 vault_indirection.referenced_records>)
+       → stage2_selection_prompt. 지시문대로 ⑤~⑧ 분석과 select=/kdf=/cipher= 로 답한다.
+    2) stage2_select(llm_json, selection_response=<1)의 답 전체>) → 그 선택을 원장에 기록하고,
+       이어서 복호화기를 포인터 추적 단계까지 확장해 codify·run_decrypt 로 넘어가게 안내한다.
+       응답의 select= 가 후보에 없으면 거부한다.
+    """
+    pkg_path = _resolve(llm_json)
+    pkg = _load_pkg(pkg_path)
+    if not selection_response.strip():
+        prompt = SP.build_stage2_prompt_for(pkg, referenced_records)
+        log = SL.record_prompt(str(pkg_path), prompt, SP.VERSION_STAGE2, "mcp.stage2_select")
+        return {"version": SP.VERSION_STAGE2, "stage2_selection_prompt": prompt,
+                "prompt_sha256": log["prompt_sha256"],
+                "next_step": ("stage2_selection_prompt 대로 이유·⑤~⑧ 분석·select=/kdf=/cipher= 로 답한 뒤 "
+                              "stage2_select(llm_json, selection_response=<답 전체>) 로 2단계 선택을 기록하세요.")}
+    sel = SL.parse(selection_response).get("select")
+    if not sel:
+        return {"status": "select_required",
+                "why": "응답에 select=<func id> 줄이 없습니다. 2단계 복호화 함수를 골라 select= 로 적으세요."}
+    cand, err = CF.find_candidate(pkg, sel)
+    if cand is None:
+        return err
+    sel_rec = SL.record_response(str(pkg_path), str(sel), selection_response,
+                                 source="mcp.stage2_select", model=model, pkg=pkg)
+    return {"status": "stage2_selected", "selected_func": str(sel),
+            "stage_issues": sel_rec["parsed"].get("stage_issues") or [],
+            "next_step": (f"2단계 선택(func {sel})이 기록됐습니다. 그 ⑤~⑧ 분석대로 1단계 복호화기를 포인터 "
+                          "추적 단계까지 확장해(record 에 저장소 전체가 들어오니 포인터가 가리킨 키를 조회) "
+                          "codify(llm_json, func_id=<1단계 func>, decryptor_code=<확장 코드>) 로 재등록하고 "
+                          "run_decrypt 를 다시 부르세요. 2단계 선택·분석 원문은 export 결과물에 함께 실립니다.")}
+
+
 # ── 도구 3: 코드화 (선택된 흐름 → 복호화기 코드) ────────────────────────────────
 _PASSWORD_GUIDE = (
     "사용자에게 '설치된 vault 로 복호화해 볼까요?'라고 묻는다. 비밀번호 후보는 채팅이 아니라 "
@@ -286,10 +329,14 @@ def _decrypt_next_step(res: dict) -> dict:
             keys = ", ".join(r.get("key", "") for r in vi.get("referenced_records", []))
             return {"follow_pointer": (
                         "복호화 평문에서 BIP39 니모닉을 찾지 못했고, 평문이 저장소의 다른 암호화 레코드를 "
-                        f"가리키는 인덱스다. 가리킨 레코드: {keys}. 복호화기를 고쳐 그 레코드를 한 번 더 "
-                        "복호화하도록(record 에 저장소 전체가 들어오니 포인터를 따라가면 됨) codify 로 다시 "
-                        "등록하고 run_decrypt 를 다시 부르세요. 그 결과에서 니모닉을 다시 확인합니다."),
-                    "tell_user": "중간 인덱스까지 복호화됐고, 가리키는 실제 vault 레코드를 한 단계 더 복호화하는 중이라고 알리세요."}
+                        f"가리키는 인덱스다. 가리킨 레코드: {keys}. 2단계는 함수 선택부터 새로 한다: 먼저 "
+                        "stage2_select(llm_json, referenced_records=<이 결과의 vault_indirection.referenced_records>) "
+                        "로 내부 레코드 복호화 함수를 후보에서 고르고 ⑤~⑧ 흐름을 분석한 뒤, stage2_select 로 그 "
+                        "선택을 기록한다. 그런 다음 그 분석대로 복호화기를 포인터 추적 단계까지 확장해(record 에 "
+                        "저장소 전체가 들어오니 포인터를 따라가면 됨) codify 로 다시 등록하고 run_decrypt 를 다시 "
+                        "부른다. 그 결과에서 니모닉을 다시 확인한다."),
+                    "referenced_records": vi.get("referenced_records", []),
+                    "tell_user": "중간 인덱스까지 복호화됐고, 가리키는 실제 vault 레코드를 2단계로 새로 선택·분석해 한 단계 더 복호화하는 중이라고 알리세요."}
         # 니모닉도 포인터도 없음 → 사용자에게 값 확인 허락을 묻는다(평문은 LLM 에 자동 노출하지 않음).
         if res.get("needs_user_review"):
             q = res["needs_user_review"].get("question", "복호화된 값에서 니모닉을 찾지 못했습니다. 이 값을 열어봐도 될까요?")

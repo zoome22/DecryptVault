@@ -33,6 +33,11 @@ for _p in (_HERE, os.path.dirname(_HERE)):
 
 from generated_runner import DECRYPTOR, register, registered_path  # noqa: E402
 
+try:  # DV_LANG=en language switch — LLM-facing return strings go English.
+    from selection_protocol import EN  # type: ignore  # (src)
+except Exception:
+    EN = False
+
 
 def pkg_label(path) -> str:
     """llm.json 경로 → 패키지(지갑) 라벨. 생성 복호화기 파일을 지갑별로 가른다.
@@ -105,7 +110,14 @@ def generated_path_for(path, func_id) -> str:
 # 복호화기 수정 한도: 처음 등록 뒤 실행 실패 보고를 보고 고쳐 다시 등록할 수 있는 횟수.
 # 같은 패키지·함수로 등록된 서로 다른 코드(SHA-256)의 수로 센다(같은 코드 재등록은 세지 않음).
 # 원장: out/log/codify_revisions.jsonl — 사람이 이 파일에서 해당 줄을 지우면 초기화된다.
-MAX_FIXES = 2
+#
+# 원샷(one-shot) 정책: 0 으로 고정한다. 논문 방법에는 '실패 코드를 고치는' 절차가 없으므로,
+# 복호화가 실패한 뒤 같은 함수에 다른 코드를 다시 내는 것을 0회로 막는다(= 함수당 첫 제출만 인정).
+# 한도는 (패키지, 함수) 쌍마다 따로 세므로 2단계 함수(예: 110409)는 1단계 함수(예: 113920)의
+# '수정'으로 치지 않고 제 함수의 첫 제출로 등록된다 — 두 단계가 각자 1회씩 돌아간다.
+# 계약·안전 검증 실패(generated_invalid)는 원장에 남기지 않으므로(아래 참고) 복호화 실패와 구분되며,
+# 올바른 계약이 될 때까지의 재제출은 '수정'에 포함되지 않는다.
+MAX_FIXES = 0
 _REVISION_LEDGER = os.path.join(os.path.dirname(os.path.dirname(_HERE)), "out", "log", "codify_revisions.jsonl")
 
 
@@ -139,16 +151,21 @@ def register_code(path, func_id, decryptor_code: str) -> dict[str, Any]:
     prior = _revisions(path, func_id)
     if digest not in prior and len(prior) > MAX_FIXES:
         return {"status": "fix_limit_reached", "selected_func": str(func_id), **revision_info(path, func_id),
-                "reason": (f"이 함수의 복호화기는 처음 등록 뒤 {MAX_FIXES}회까지만 고칠 수 있다. 더 고치지 말고 "
-                           "마지막 실패 보고(failures)를 사용자에게 알린다.")}
+                "reason": ((f"This function's decryptor may be fixed at most {MAX_FIXES} times after the first "
+                            "registration. Do not fix it further; report the last failure (failures) to the user.")
+                           if EN else
+                           (f"이 함수의 복호화기는 처음 등록 뒤 {MAX_FIXES}회까지만 고칠 수 있다. 더 고치지 말고 "
+                            "마지막 실패 보고(failures)를 사용자에게 알린다."))}
     # n 차 실행마다 제 파일(_n)에 등록해 이전 실행 복호화기를 덮어쓰지 않는다.
     k = prior.index(digest) + 1 if digest in prior else len(prior) + 1
     reg = register(code, _rev_name(path, func_id, k), DECRYPTOR)
     if not reg["ok"]:
         return {"status": "generated_invalid", "selected_func": str(func_id),
                 "generated_issues": reg["issues"], "allowed_imports": reg["allowed_imports"],
-                "reason": "decryptor_code 가 계약(def decrypt(record, password))·안전 검증을 통과하지 "
-                          "못했다. issues 를 보고 고쳐 다시 넘긴다."}
+                "reason": ("decryptor_code did not pass the contract (def decrypt(record, password)) and safety "
+                           "checks. See issues, fix it, and pass it again." if EN else
+                           "decryptor_code 가 계약(def decrypt(record, password))·안전 검증을 통과하지 "
+                           "못했다. issues 를 보고 고쳐 다시 넘긴다.")}
     if digest not in prior:
         os.makedirs(os.path.dirname(_REVISION_LEDGER), exist_ok=True)
         with open(_REVISION_LEDGER, "a", encoding="utf-8") as fh:

@@ -251,13 +251,15 @@ def _run(cmd: list[str]) -> str:
                           env={**os.environ, "PYTHONIOENCODING": "utf-8"})
     out = (proc.stdout or "") + (proc.stderr or "")
     if proc.returncode != 0:
-        raise RuntimeError(f"명령 실패 (exit {proc.returncode}):\n{out[-4000:]}")
+        raise RuntimeError(_L(f"명령 실패 (exit {proc.returncode}):\n{out[-4000:]}",
+                              f"command failed (exit {proc.returncode}):\n{out[-4000:]}"))
     return out
 
 
 def _load_pkg(path: Path) -> dict[str, Any]:
     if not path.exists():
-        raise FileNotFoundError(f"{path} 없음. 먼저 extract_subgraph 로 생성하세요.")
+        raise FileNotFoundError(_L(f"{path} 없음. 먼저 extract_subgraph 로 생성하세요.",
+                                   f"{path} not found. Create it first with extract_subgraph."))
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -265,7 +267,8 @@ def _pkg_inputs(pkg: dict[str, Any]) -> tuple[str, str]:
     """패키지에 기록된 입력(엔진이 절대경로로 남김)."""
     inputs = pkg.get("inputs") or {}
     if not inputs.get("jelly"):
-        raise ValueError("패키지에 입력 경로(inputs.jelly·src_dir)가 없습니다. extract_subgraph 로 다시 만드세요.")
+        raise ValueError(_L("패키지에 입력 경로(inputs.jelly·src_dir)가 없습니다. extract_subgraph 로 다시 만드세요.",
+                            "The package has no input paths (inputs.jelly/src_dir). Rebuild it with extract_subgraph."))
     return _abs(inputs["jelly"]), _abs(inputs.get("src_dir") or ".")
 
 
@@ -413,19 +416,26 @@ def stage2_select(llm_json: str, referenced_records: Optional[list] = None,
     if cand is None:
         return err
     sel_rec = SL.record_response(str(pkg_path), str(sel), selection_response,
-                                 source="mcp.stage2_select", model=model, pkg=pkg)
+                                 source="mcp.stage2_select", model=model, pkg=pkg,
+                                 version=SP.VERSION_STAGE2)  # stage-2 selection prompt
     return {"status": "stage2_selected", "selected_func": str(sel),
             "stage_issues": sel_rec["parsed"].get("stage_issues") or [],
             "next_step": _L(
-                f"2단계 선택(func {sel})이 기록됐습니다. 그 ⑤~⑧ 분석대로 1단계 복호화기를 포인터 "
-                "추적 단계까지 확장해(record 에 저장소 전체가 들어오니 포인터가 가리킨 키를 조회) "
-                "codify(llm_json, func_id=<1단계 func>, decryptor_code=<확장 코드>) 로 재등록하고 "
-                "run_decrypt 를 다시 부르세요. 2단계 선택·분석 원문은 export 결과물에 함께 실립니다.",
-                f"Stage-2 selection (func {sel}) is recorded. As that ⑤–⑧ analysis says, extend the stage-1 "
-                "decryptor through the pointer-following step (the whole storage is in record, so look up the "
-                "key the pointer refers to), re-register via codify(llm_json, func_id=<stage-1 func>, "
-                "decryptor_code=<extended code>), and call run_decrypt again. The stage-2 selection/analysis "
-                "text is included in the export artifact.")}
+                f"2단계 선택(func {sel})이 기록됐습니다. 이제 2단계(내부 레코드) 복호화기를 func {sel} 로 "
+                "따로 등록합니다 — 1단계 복호화기를 고치는 게 아니라 func {sel} 의 '첫 제출'입니다. record 에는 "
+                "저장소 전체가 들어오므로, 그 ⑤~⑧ 분석대로 바깥 vault 를 열고(1단계와 같은 방식) 포인터가 가리킨 "
+                f"레코드를 찾아 안쪽 시드 vault 까지 복호화하는 완결된 `def decrypt(record, password)` 를 짜서 "
+                f"codify(llm_json, func_id={sel}, decryptor_code=<코드>) 로 등록하고, "
+                f"run_decrypt(wallet, llm_json, func_id={sel}) 를 부르세요. 원샷이므로 복호화가 실패해도 고쳐 "
+                "다시 내지 마세요. 2단계 선택·분석 원문은 export 결과물에 함께 실립니다.",
+                f"Stage-2 selection (func {sel}) is recorded. Now register the stage-2 (inner-record) decryptor "
+                f"under func {sel} as that function's OWN first submission — this is NOT a fix/extension of the "
+                "stage-1 decryptor. The whole storage is in record, so, following that ⑤–⑧ analysis, write a "
+                "COMPLETE `def decrypt(record, password)` that opens the outer vault (as stage-1 does), follows "
+                "the pointer to the referenced record, and decrypts the inner seed vault to the mnemonic; register "
+                f"it via codify(llm_json, func_id={sel}, decryptor_code=<code>), then call "
+                f"run_decrypt(wallet, llm_json, func_id={sel}). This is one-shot: if decryption fails, do not fix "
+                "and resubmit. The stage-2 selection/analysis text is included in the export artifact.")}
 
 
 # ── 도구 3: 코드화 (선택된 흐름 → 복호화기 코드) ────────────────────────────────
@@ -473,7 +483,8 @@ def codify(llm_json: str, func_id: str, selection_response: str = "", decryptor_
         return err
     if selection_response.strip():
         sel_rec = SL.record_response(str(pkg_path), str(func_id), selection_response,
-                                     source="mcp.codify", model=model, pkg=pkg)
+                                     source="mcp.codify", model=model, pkg=pkg,
+                                     version=SP.VERSION)  # stage-1 selection prompt
     else:
         sel_rec = SL.latest_response(str(pkg_path), str(func_id))
     if sel_rec is None:
@@ -505,10 +516,18 @@ def codify(llm_json: str, func_id: str, selection_response: str = "", decryptor_
     return {**reg,
             "reconstruction_prompt": RP.build_prompt(func_id=str(func_id), skel=skel,
                                                      response=sel_rec["response"]),
-            "next_step": _L("사용자에게 묻지 않고 바로 reconstruction_prompt 대로 result_skeleton 을 채워 "
-                            "export_verified_flow(result_json) 를 부르세요. 복호화 여부는 export 뒤에 묻습니다.",
-                            "Without asking the user, fill result_skeleton as reconstruction_prompt says and "
-                            "call export_verified_flow(result_json). Ask about decrypting after export.")}
+            "next_step": _L("그다음 run_decrypt(wallet, llm_json, func_id) 로 설치된 vault 에 대해 복호화를 "
+                            "검증하세요(사용자가 이미 동의했으면 바로). vault_indirection(2단계)이 나오면 그 "
+                            "next_step 을 따라 2단계 함수로 따로 등록·실행해 끝까지 간 뒤, 전체 흐름이 확인되면 "
+                            "reconstruction_prompt 대로 result_skeleton 을 채워 export_verified_flow(result_json) 를 "
+                            "'마지막에 한 번만' 부릅니다. 원샷이므로 복호화 실패 뒤 같은 함수를 고쳐 다시 내지 마세요.",
+                            "Next, call run_decrypt(wallet, llm_json, func_id) to verify decryption against the "
+                            "installed vault (right away if the user already agreed). If it returns "
+                            "vault_indirection (stage-2), follow its next_step to register/run the stage-2 function "
+                            "separately and finish the chain; then, once the full flow is confirmed, fill "
+                            "result_skeleton as reconstruction_prompt says and call export_verified_flow(result_json) "
+                            "ONCE, at the end. One-shot: do not fix and resubmit the same function after a "
+                            "decryption failure.")}
 
 
 # ── 도구 4: 설치 확인 + 실제 복호화 (사용자 동의 후) ──────────────────────────────
@@ -534,18 +553,19 @@ def _decrypt_next_step(res: dict) -> dict:
                         f"가리키는 인덱스다. 가리킨 레코드: {keys}. 2단계는 함수 선택부터 새로 한다: 먼저 "
                         "stage2_select(llm_json, referenced_records=<이 결과의 vault_indirection.referenced_records>) "
                         "로 내부 레코드 복호화 함수를 후보에서 고르고 ⑤~⑧ 흐름을 분석한 뒤, stage2_select 로 그 "
-                        "선택을 기록한다. 그런 다음 그 분석대로 복호화기를 포인터 추적 단계까지 확장해(record 에 "
-                        "저장소 전체가 들어오니 포인터를 따라가면 됨) codify 로 다시 등록하고 run_decrypt 를 다시 "
-                        "부른다. 그 결과에서 니모닉을 다시 확인한다.",
+                        "선택을 기록한다. 그다음은 stage2_select 가 돌려주는 next_step 대로, 2단계 복호화기를 그 "
+                        "2단계 함수로 따로 등록(1단계 복호화기 수정이 아님)하고 run_decrypt 를 그 함수로 부른다. "
+                        "그 결과에서 니모닉을 다시 확인한다.",
                         "No BIP39 mnemonic was found in the decrypted plaintext; the plaintext is an index "
                         f"pointing to another encrypted record in storage. Referenced records: {keys}. Stage 2 "
                         "starts from function selection again: first call "
                         "stage2_select(llm_json, referenced_records=<this result's "
                         "vault_indirection.referenced_records>) to choose the inner-record decryption function "
                         "from the candidates and analyze its ⑤–⑧ flow, then record that selection via "
-                        "stage2_select. Next, as that analysis says, extend the decryptor through the "
-                        "pointer-following step (the whole storage is in record, so just follow the pointer), "
-                        "re-register via codify, and call run_decrypt again. Check for a mnemonic again in that result."),
+                        "stage2_select. After that, follow the next_step that stage2_select returns: register the "
+                        "stage-2 decryptor under that stage-2 function id as its own first submission (NOT a fix of "
+                        "the stage-1 decryptor) and call run_decrypt with that function id. Check for a mnemonic "
+                        "again in that result."),
                     "referenced_records": vi.get("referenced_records", []),
                     "tell_user": _L(
                         "중간 인덱스까지 복호화됐고, 가리키는 실제 vault 레코드를 2단계로 새로 선택·분석해 한 단계 더 복호화하는 중이라고 알리세요.",

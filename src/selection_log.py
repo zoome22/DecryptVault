@@ -56,12 +56,14 @@ def read_jsonl(path: Path) -> list[dict]:
     return out
 
 
-def _latest(rtype: str, llm_json: str, func_id: Optional[str] = None) -> Optional[dict]:
+def _latest(rtype: str, llm_json: str, func_id: Optional[str] = None,
+            version: Optional[str] = None) -> Optional[dict]:
     key = _abs(llm_json)
     hit = None
     for r in read_jsonl(LEDGER):
         if r.get("type") == rtype and r.get("llm_json") == key and (
-                func_id is None or r.get("func_id") == str(func_id)):
+                func_id is None or r.get("func_id") == str(func_id)) and (
+                version is None or r.get("version") == version):
             hit = r
     return hit
 
@@ -140,9 +142,13 @@ def record_prompt(llm_json: str, prompt: str, version: str, source: str) -> dict
 
 
 def record_response(llm_json: str, func_id: str, response: str, *, source: str,
-                    model: str = "", pkg: Optional[dict] = None) -> dict[str, Any]:
+                    model: str = "", pkg: Optional[dict] = None,
+                    version: Optional[str] = None) -> dict[str, Any]:
     """LLM 선택 응답 원문을 원장에 남긴다. 응답의 select= 가 func_id 와 다르면 ValueError.
-    pkg 는 호출측이 이미 읽은 증거 패키지(없으면 llm_json 에서 읽는다)."""
+    pkg 는 호출측이 이미 읽은 증거 패키지(없으면 llm_json 에서 읽는다).
+    version 을 주면 그 지시문 버전(예: 1단계 v12-en / 2단계 v12-stage2-en)의 가장 최근
+    'prompt' 기록에만 응답을 연결한다. 없으면 (옛 동작) 버전과 무관하게 가장 최근 prompt 를
+    붙였는데, 원장에 다른 단계의 지시문이 더 최근이면 엉뚱한 버전/해시가 붙는 버그가 있었다."""
     text = response if isinstance(response, str) else str(response)
     if not text.strip():
         raise ValueError("selection_response 가 비었습니다")
@@ -159,7 +165,7 @@ def record_response(llm_json: str, func_id: str, response: str, *, source: str,
     ps = parse_stages(text, known)
     parsed["stages"] = ps["stages"]
     parsed["stage_issues"] = ps["issues"]
-    prompt = _latest("prompt", llm_json)
+    prompt = _latest("prompt", llm_json, version=version)
     rec = {"type": "response", "id": uuid.uuid4().hex[:12], "at_utc": now(),
            "llm_json": _abs(llm_json), "func_id": str(func_id), "source": source,
            "model": model or None, "parsed": parsed, "response": text,

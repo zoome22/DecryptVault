@@ -133,7 +133,7 @@ def flow_functions(c: dict[str, Any], edges: list[tuple[str, str]]) -> set[str]:
 def render_candidates(pkg: dict[str, Any], jelly: Optional[str] = None,
                       src_dir: Optional[str] = None, include_libs: bool = False) -> str:
     """라이브러리 표시가 없는 후보를 '## 후보' 절로 그리고, 표시 후보는 한 줄로 알린다.
-    include_libs=True(2단계 선택)면 라이브러리 표시 후보도 카드로 싣고 순위(rank)·표시를 함께 적는다."""
+    include_libs=True(2단계 선택)면 라이브러리 표시 후보도 카드로 싣고 표시 이름만 괄호로 적는다."""
     cands = pkg.get("decrypt_candidates", [])
     byid = nodes_by_id(pkg)
     keep = [c for c in cands if include_libs or not _is_library(c)]
@@ -157,8 +157,9 @@ def render_candidates(pkg: dict[str, Any], jelly: Optional[str] = None,
         code = code_of(byid, fid) or (snips.get(fid) or "").strip()[:SNIPPET_CHARS]
         if include_libs:
             flag = "·".join(k for k in LIB_FLAGS if c.get(k))
-            tag = f" [{flag}]" if flag else ""
-            lines.append(f"### func {fid} (순위 {c.get('rank')}, 상태 {c.get('status')}{tag})")
+            # 순위·상태는 싣지 않는다(LLM 에 넘기는 후보 목록에 rank·완전/부분/불충분 비노출).
+            # 라이브러리 표시는 1단계 제외 줄처럼 이름만 괄호로 남긴다.
+            lines.append(f"### func {fid} ({flag})" if flag else f"### func {fid}")
         else:
             lines.append(f"### func {fid}")
         if cps:

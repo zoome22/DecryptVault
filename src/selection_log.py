@@ -18,6 +18,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+from selection_protocol import EN  # (src) 언어 스위치(이슈 메시지만 언어 전환)
+
 BASE = Path(__file__).resolve().parent.parent
 LOG_DIR = BASE / "out" / "log"
 PROMPT_DIR = LOG_DIR / "selection_prompts"
@@ -98,19 +100,29 @@ def parse_stages(response: str, known_ids: Optional[set] = None) -> dict[str, An
         funcs = [x for x in funcs if x]
         text = _FUNCS.sub("", line).strip()
         body = re.sub(r"^[①②③④⑤⑥⑦⑧](?:\s*-\s*\d+)?\s*", "", text)
-        status = "미확인" if "미확인" in body.split(":", 1)[-1][:12] else (
-            "없음" if body.split(":", 1)[-1].strip().startswith("없음") else "ok")
+        # status 는 한/영 응답을 모두 받아 'unconfirmed'/'none'/'ok' 로 정규화한다(언어 공통 토큰).
+        # 한국어 '미확인'·'없음' 과 영어 'unconfirmed'·'none' 을 둘 다 인식한다.
+        after = body.split(":", 1)[-1]
+        head = after.strip()
+        if "미확인" in after[:12] or "unconfirmed" in after[:16].lower():
+            status = "unconfirmed"
+        elif head.startswith("없음") or head.lower().startswith("none"):
+            status = "none"
+        else:
+            status = "ok"
         stages.append({"slot": slot, "round": rnd, "kind": SLOT_KIND[slot], "text": body,
                        "functions": funcs, "status": status})
     for st in stages:
         for f in st["functions"]:
             if known_ids is not None and f not in known_ids:
-                issues.append(f"패키지에 없는 함수 id: {f}")
+                issues.append((f"function id not in package: {f}") if EN
+                              else f"패키지에 없는 함수 id: {f}")
     if not stages:
-        issues.append("분석 단계 줄(①~④)을 찾지 못함")
+        issues.append("analysis stage lines (①–④) not found" if EN else "분석 단계 줄(①~④)을 찾지 못함")
     sel = parse(response)["select"]
     if sel and stages and not any(sel in st["functions"] for st in stages):
-        issues.append(f"select={sel} 가 어느 단계의 {{func}}에도 없음")
+        issues.append((f"select={sel} is not in any stage's {{func}}") if EN
+                      else f"select={sel} 가 어느 단계의 {{func}}에도 없음")
     return {"stages": stages, "issues": issues}
 
 

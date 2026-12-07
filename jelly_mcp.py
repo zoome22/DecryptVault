@@ -47,7 +47,17 @@ SOURCE_LEDGER = BASE / "out" / "log" / "mcp_source_evidence.jsonl"    # get_func
 DEFAULT_PASSWORD_FILE = "secrets/pw.txt"
 # 선택 지시문 전문·LLM 선택 응답 원문: SL.PROMPT_DIR, SL.LEDGER (out/log/selection_responses.jsonl)
 
-INSTRUCTIONS = """브라우저 확장 지갑의 vault 복호화 로직을 Jelly 호출 그래프에서 찾아 코드화하고 결과물로 내는 도구.
+# 언어 스위치: DV_LANG=en 이면 LLM 에게 보이는 지시(INSTRUCTIONS)·도구 설명(description)·
+# next_step·reason·tell_user·질문을 영어로 낸다. 기본은 한국어(과거 실행 재현). SP 가 한 번 읽는다.
+EN = SP.EN
+
+
+def _L(ko: str, en: str) -> str:
+    """DV_LANG 에 따라 한/영 문구를 고른다(LLM·사용자에게 보이는 문구 전용)."""
+    return en if EN else ko
+
+
+_INSTRUCTIONS_KO = """브라우저 확장 지갑의 vault 복호화 로직을 Jelly 호출 그래프에서 찾아 코드화하고 결과물로 내는 도구.
 사용자 흐름은 둘뿐이다. ① "~ 분석해줘" → 아래 1~3 을 사용자에게 묻지 않고 이어서 끝내 복호화 코드와 최종 html 을 낸다.
 ② 끝에 "설치된 vault 로 복호화해 볼까요?"라고 묻고, 사용자가 동의("돌려")하면 4 를 한다.
 1) extract_subgraph(jelly, src_dir) → 증거 패키지(llm_json)와 selection_prompt(v12). 지시문대로 함수 하나를 고르고
@@ -60,7 +70,167 @@ INSTRUCTIONS = """브라우저 확장 지갑의 vault 복호화 로직을 Jelly 
    결과는 사용자에게 알리고 결과물은 다시 만들지 않는다. 모르는 확장은 ext_id(필요하면 extractor_code).
 get_function_source(func_id, llm_json) 는 어느 단계에서든 소스 확인에 쓴다. 비밀번호는 로컬 파일로만 받고, 평문은 반환하지 않는다."""
 
+_INSTRUCTIONS_EN = """A tool that finds a browser-extension wallet's vault-decryption logic in a Jelly call graph, turns it into code, and produces the final artifacts.
+There are only two user flows. ① "analyze ~" → carry out 1–3 below without asking the user, ending with the decryption code and the final html.
+② At the end, ask "Shall we decrypt the installed vault?"; if the user agrees ("go ahead"), do 4.
+1) extract_subgraph(jelly, src_dir) → the evidence package (llm_json) and selection_prompt (v12). Choose one function as instructed and analyze its flow together with the per-stage functions. The analysis ends here.
+2) codify(llm_json, func_id, selection_response=<the full raw response from 1)>, wallet=<wallet name or extension ID>) → code_prompt (c3). Write decrypt as code_prompt says and register it via codify(llm_json, func_id, decryptor_code=...) (contract/safety checks) → reconstruction_prompt.
+3) Fill result_skeleton as reconstruction_prompt says and call export_verified_flow(result_json) → JSON, HTML, PNG (the final artifacts). export fills the input paths and the decryptor path from the package. By default everything is produced; drop only the parts the user asked to drop, via exclude.
+4) run_decrypt(wallet, llm_json, func_id) → decrypt the installed vault with the registered decryptor (password candidates in secrets/pw.txt). Tell the user the result and do not rebuild the artifacts. For an unknown extension use ext_id (and extractor_code if needed).
+get_function_source(func_id, llm_json) is used at any step to check sources. Passwords are taken only from a local file, and plaintext is never returned."""
+
+INSTRUCTIONS = _INSTRUCTIONS_EN if EN else _INSTRUCTIONS_KO
+
 mcp = MCPServer("jelly-wallet-analyzer", instructions=INSTRUCTIONS)
+
+# 도구 설명(description) 영어판. DV_LANG=en 이면 각 @mcp.tool(description=...) 로 넘긴다.
+# 미설정(한국어)이면 description=None → 프레임워크가 함수 docstring(한국어)으로 되돌린다
+# (mcp/server/mcpserver/tools/base.py: description or fn.__doc__). 한국어 docstring 은 그대로 둔다.
+_EN_DESC = {
+    "extract_subgraph": """
+    From a Jelly call-graph JSON, build the crypto-related (KDF/decryption/vault) subgraph and evidence
+    package, and return the selection/analysis instruction (selection_prompt, v12) built from that package.
+    The instruction carries all the evidence needed to judge (candidate cards, flow functions, call
+    relations, sources), so the raw package is not returned. The host LLM chooses one function on the basis
+    of this instruction alone, answers with a per-stage analysis (①–④, each line ending in {func id}) and
+    select=/kdf=/cipher=, then passes that whole answer to codify as selection_response.
+
+    Args:
+        jelly: Path to the Jelly call-graph JSON.
+        src_dir: The extension's source directory.
+        max_neighbors: Max neighbors to expand per node.
+        max_depth: BFS expansion depth.
+        out_prefix: Output file prefix. Creates "{prefix}.json/_llm.json/.html".
+        reuse: If True and "{prefix}_llm.json" already exists, do not rebuild it; just emit the instruction.
+
+    Returns:
+        graph_meta (node/edge/seed counts), outputs (created file paths), selection_prompt, next_step.
+    """,
+    "get_function_source": """
+    Return the actual source snippet (up to 6000 chars) of a function id. Use it to confirm from the source
+    whether a candidate really decrypts. The inputs (jelly, src_dir) are those recorded in the package. The
+    lookup (function id and location) is logged to out/log/mcp_source_evidence.jsonl, and
+    export_verified_flow accepts it as a grounded function.
+    """,
+    "stage2_select": """
+    When the stage-1 run_decrypt result is vault indirection (the plaintext is a pointer), emit the stage-2
+    selection instruction to choose **anew** from the candidates the function that decrypts the 'inner record'
+    the pointer refers to, and to analyze its ⑤–⑧ flow. Unlike stage 1, the task is narrowed to the inner
+    record, the criterion is 'inner-record crypto-scheme match', and candidates excluded in stage 1 by a
+    library flag (JSON_wallet = external keystore import) are included among the stage-2 candidates.
+
+    Call it twice (the same two-call pattern as stage-1 extract_subgraph→codify).
+    1) stage2_select(llm_json, referenced_records=<vault_indirection.referenced_records from the run_decrypt
+       result>) → stage2_selection_prompt. Answer with the ⑤–⑧ analysis and select=/kdf=/cipher= as instructed.
+    2) stage2_select(llm_json, selection_response=<the full answer from 1)>) → records that selection in the
+       ledger and guides you to extend the decryptor through the pointer-following step and on to
+       codify/run_decrypt. Rejected if the response's select= is not among the candidates.
+    """,
+    "codify": """
+    Write decryption code based on the selected function's flow. Call it twice.
+
+    1) codify(llm_json, func_id, selection_response[, wallet]) → code_prompt (c3).
+       Put the LLM's full answer to the selection instruction into selection_response unchanged (it is kept
+       verbatim in the ledger out/log/selection_responses.jsonl and included in the export artifact). Rejected
+       if the response's select= differs from func_id. code_prompt contains that response, the sources of the
+       selected flow (the functions chosen by the same flow rule as the selection instruction, plus the
+       functions the analysis pointed to), the call forms of the primitive operations, and the record
+       structure (if you pass wallet — wallet name or extension ID — the installed-storage structure of that
+       extension).
+    2) Pass the `def decrypt(record, password)` written as code_prompt says to codify(llm_json, func_id,
+       decryptor_code=...). If it passes the contract/safety checks it is registered under
+       out/llm_output/decrypt_code/ and reconstruction_prompt (the artifact-reconstruction instruction) is
+       returned.
+    Actual verification is done by run_decrypt running the registered decryptor against the installed vault.
+    If func_id is empty or not among the candidates, no candidate is chosen for you; only available_funcs is
+    returned.
+
+    Returns:
+        1) {status: "code_required", selected_func, stage_issues, code_prompt, next_step}
+        2) {status: "ok", selected_func, generated_path, reconstruction_prompt, next_step}
+           or {status: "generated_invalid", generated_issues}
+    """,
+    "run_decrypt": """
+    Run the decryptor registered by codify (the code written from the selected flow) against the wallet vault
+    installed on this PC. Call it **only after the user has agreed to "Shall we decrypt the installed vault?"
+    following export**.
+
+    Behavior: check installation → read the extension storage → decrypt with the registered decryptor →
+    return only success and the plaintext fingerprint (SHA-256, first 12 chars), etc. It does not rebuild the
+    artifact (html). If the selection is wrong, the code written from that flow is wrong too, so decryption
+    fails.
+
+    Password (one or both — password_file recommended):
+      - password_file: default secrets/pw.txt. One candidate per line (# comments and blank lines ignored).
+        With the 'N. password' numbered form, a matching candidate comes back as that N (matched_label="#3"),
+        otherwise as the physical line number. If the file is missing or empty, only installation status is
+        returned.
+      - password / passwords: a single value / a candidate list.
+    The matching password value itself is not returned. Plaintext is saved to secrets/output.<wallet>.txt and
+    only that path (revealed_to) is returned (reveal_file="" means no saving).
+
+    record is by default the whole extension storage {storage key: value}. If a different shape is needed,
+    provide an extractor:
+      extractor_code: `def extract(records, ext_id):` — records is the list of (key, value) bytes from the
+        generic LevelDB reader. Use only the primitives (src/wallet_access/extractorlib.py: records_blob,
+        iter_records, find_by_key, unescape_json, loads, to_int_array) and re, json, base64, binascii, struct.
+        After contract/safety checks it is registered under out/llm_output/extract_code/ and its path
+        (extractor_path) is returned.
+      extractor_path: the path of an already-registered extractor (to reuse).
+
+    Args:
+        wallet: a wallet name whose extension ID is known (metamask | rabby | coinbase | phantom | trust), or
+            a reporting label when using ext_id.
+        llm_json: the evidence-package path given to codify.
+        func_id: the function id passed to codify.
+        password / passwords / password_file: see above.
+        reveal_file: the plaintext save path.
+        ext_id: the Chrome extension ID of an arbitrary extension (one whose name is unknown).
+        extractor_code / extractor_path: see above (optional).
+    """,
+    "export_verified_flow": """Save the LLM-reconstructed final decryption flow as JSON and an interactive HTML/PNG (English/Korean) — the final artifact.
+
+    It does not embed any wallet's function IDs or paths; it consumes the structured result the host LLM
+    produced as-is. The artifact shows ① the decryption algorithm (expression form), ② the LLM's
+    interpretation grounds, ③ the actual function sources (XAI). result_json is codify's result_skeleton
+    filled in as reconstruction_prompt says. The artifact is determined only by the analysis
+    (selection/analysis response) and the decryptor written from it; it does not contain decryption-run results.
+
+    Required fields of result_json:
+      title, context, selected_function, scheme (chain of primitive names), inputs{llm_json}, stages,
+      llm_analysis
+    Values the tool fills in (do not copy them over): inputs.jelly/src_dir (the inputs recorded in the
+      package), decryptor_path (the decryptor registered by codify), wallet_key (the first word of title).
+    Optional field: evidence_functions
+    Selection response text: the most recent response for the same (inputs.llm_json, selected_function) that
+      codify recorded in the ledger is included as selection_record. If there is no record, export is refused.
+
+    stages item: {kind, title, subtitle, functions:[func_id...], evidence}
+      kind ∈ storage/orchestrate/kdf/decrypt/verify (the last verify is the plaintext stage).
+      symbols (optional) are source symbols without a Jelly function id, title_ko (optional) is the Korean
+      title, store (optional) is the storage location. The primitive names in subtitle (PBKDF2, scrypt,
+      AES-GCM, keccak256, etc.) are read first by the expression-form algorithm.
+
+    llm_analysis: {summary, why_selected, reconstruction, uncertainty} required,
+      algorithm_summary (optional, 3–6 short steps), rejected_candidates (optional, [{function, reason}]).
+      Explanatory text is stored as-is.
+
+    selected_function must be grounded (its package source matches the real local source, or it was looked up
+    via get_function_source).
+
+    exclude (optional): parts to drop from the artifact. The default (empty) produces everything. Put in only
+      what the user asked to drop.
+      algorithm (summary, algorithm tab, the algorithm in the PNG), reasoning (LLM reasoning tab),
+      selection_response (only the raw selection response), code (code tab, node raw sources, decryptor),
+      decryptor (only the decryptor), png/png_en/png_ko (PNG).
+      Dropped parts are not put in the html. The JSON (.verified.json) keeps everything.
+    """,
+}
+
+
+def _desc(name: str):
+    """DV_LANG=en 이면 영어 description, 아니면 None(한국어 docstring 으로 폴백)."""
+    return _EN_DESC[name] if EN else None
 
 
 # ── 공통 ──────────────────────────────────────────────────────────────────────
@@ -135,7 +305,7 @@ def selection_prompt(pkg_path: Path, pkg: dict[str, Any], source: str) -> dict[s
 
 
 # ── 도구 1: 증거 패키지 + 선택 지시문 ───────────────────────────────────────────
-@mcp.tool()
+@mcp.tool(description=_desc("extract_subgraph"))
 def extract_subgraph(
     jelly: str,
     src_dir: str = ".",
@@ -171,12 +341,14 @@ def extract_subgraph(
             "outputs": {"llm_json": str(pkg_path), "graph_json": str(_resolve(graph_json)),
                         "html": str(_resolve(html))},
             **selection_prompt(pkg_path, pkg, "mcp.extract_subgraph"),
-            "next_step": ("selection_prompt 대로 답한 뒤 codify(llm_json, func_id=<select>, "
-                          "selection_response=<답 전체>) 를 호출하세요.")}
+            "next_step": _L("selection_prompt 대로 답한 뒤 codify(llm_json, func_id=<select>, "
+                            "selection_response=<답 전체>) 를 호출하세요.",
+                            "After answering as selection_prompt says, call codify(llm_json, "
+                            "func_id=<select>, selection_response=<the full answer>).")}
 
 
 # ── 도구 2: 함수 소스 조회 ─────────────────────────────────────────────────────
-@mcp.tool()
+@mcp.tool(description=_desc("get_function_source"))
 def get_function_source(func_id: str, llm_json: str) -> dict[str, Any]:
     """
     함수 id 의 실제 소스 스니펫(최대 6000자)을 돌려준다. 후보가 정말 복호화하는지 소스로
@@ -188,11 +360,13 @@ def get_function_source(func_id: str, llm_json: str) -> dict[str, Any]:
     file_list = data.get("files", [])
     loc_str = data.get("functions", {}).get(str(func_id))
     if loc_str is None:
-        raise KeyError(f"func {func_id} 가 jelly functions 에 없음.")
+        raise KeyError(_L(f"func {func_id} 가 jelly functions 에 없음.",
+                          f"func {func_id} is not in jelly functions."))
     snippet = get_source(loc_str, sources)
     if not snippet:
         return {"func_id": func_id, "location": loc_str, "snippet": None,
-                "note": "소스 파일을 읽지 못함 (패키지의 src_dir 확인)."}
+                "note": _L("소스 파일을 읽지 못함 (패키지의 src_dir 확인).",
+                           "Could not read the source file (check the package's src_dir).")}
     fidx = int(loc_str.split(":", 1)[0])
     file_name = file_list[fidx] if fidx < len(file_list) else None
     SL.append_jsonl(SOURCE_LEDGER, {"func_id": str(func_id), "jelly": jelly_abs, "src_dir": src_abs,
@@ -201,7 +375,7 @@ def get_function_source(func_id: str, llm_json: str) -> dict[str, Any]:
 
 
 # ── 도구 2-b: 2단계 선택 (vault indirection → 내부 레코드 복호화기 선택·분석) ────
-@mcp.tool()
+@mcp.tool(description=_desc("stage2_select"))
 def stage2_select(llm_json: str, referenced_records: Optional[list] = None,
                   selection_response: str = "", model: str = "") -> dict[str, Any]:
     """
@@ -224,12 +398,17 @@ def stage2_select(llm_json: str, referenced_records: Optional[list] = None,
         log = SL.record_prompt(str(pkg_path), prompt, SP.VERSION_STAGE2, "mcp.stage2_select")
         return {"version": SP.VERSION_STAGE2, "stage2_selection_prompt": prompt,
                 "prompt_sha256": log["prompt_sha256"],
-                "next_step": ("stage2_selection_prompt 대로 이유·⑤~⑧ 분석·select=/kdf=/cipher= 로 답한 뒤 "
-                              "stage2_select(llm_json, selection_response=<답 전체>) 로 2단계 선택을 기록하세요.")}
+                "next_step": _L("stage2_selection_prompt 대로 이유·⑤~⑧ 분석·select=/kdf=/cipher= 로 답한 뒤 "
+                                "stage2_select(llm_json, selection_response=<답 전체>) 로 2단계 선택을 기록하세요.",
+                                "After answering as stage2_selection_prompt says (reason, ⑤–⑧ analysis, "
+                                "select=/kdf=/cipher=), record the stage-2 selection via "
+                                "stage2_select(llm_json, selection_response=<the full answer>).")}
     sel = SL.parse(selection_response).get("select")
     if not sel:
         return {"status": "select_required",
-                "why": "응답에 select=<func id> 줄이 없습니다. 2단계 복호화 함수를 골라 select= 로 적으세요."}
+                "why": _L("응답에 select=<func id> 줄이 없습니다. 2단계 복호화 함수를 골라 select= 로 적으세요.",
+                          "The response has no select=<func id> line. Choose the stage-2 decryption function "
+                          "and write it as select=.")}
     cand, err = CF.find_candidate(pkg, sel)
     if cand is None:
         return err
@@ -237,23 +416,34 @@ def stage2_select(llm_json: str, referenced_records: Optional[list] = None,
                                  source="mcp.stage2_select", model=model, pkg=pkg)
     return {"status": "stage2_selected", "selected_func": str(sel),
             "stage_issues": sel_rec["parsed"].get("stage_issues") or [],
-            "next_step": (f"2단계 선택(func {sel})이 기록됐습니다. 그 ⑤~⑧ 분석대로 1단계 복호화기를 포인터 "
-                          "추적 단계까지 확장해(record 에 저장소 전체가 들어오니 포인터가 가리킨 키를 조회) "
-                          "codify(llm_json, func_id=<1단계 func>, decryptor_code=<확장 코드>) 로 재등록하고 "
-                          "run_decrypt 를 다시 부르세요. 2단계 선택·분석 원문은 export 결과물에 함께 실립니다.")}
+            "next_step": _L(
+                f"2단계 선택(func {sel})이 기록됐습니다. 그 ⑤~⑧ 분석대로 1단계 복호화기를 포인터 "
+                "추적 단계까지 확장해(record 에 저장소 전체가 들어오니 포인터가 가리킨 키를 조회) "
+                "codify(llm_json, func_id=<1단계 func>, decryptor_code=<확장 코드>) 로 재등록하고 "
+                "run_decrypt 를 다시 부르세요. 2단계 선택·분석 원문은 export 결과물에 함께 실립니다.",
+                f"Stage-2 selection (func {sel}) is recorded. As that ⑤–⑧ analysis says, extend the stage-1 "
+                "decryptor through the pointer-following step (the whole storage is in record, so look up the "
+                "key the pointer refers to), re-register via codify(llm_json, func_id=<stage-1 func>, "
+                "decryptor_code=<extended code>), and call run_decrypt again. The stage-2 selection/analysis "
+                "text is included in the export artifact.")}
 
 
 # ── 도구 3: 코드화 (선택된 흐름 → 복호화기 코드) ────────────────────────────────
-_PASSWORD_GUIDE = (
+_PASSWORD_GUIDE = _L(
     "사용자에게 '설치된 vault 로 복호화해 볼까요?'라고 묻는다. 비밀번호 후보는 채팅이 아니라 "
     f"{DEFAULT_PASSWORD_FILE}(한 줄에 하나, 'N. 비밀번호' 번호 양식이면 맞은 번호로 돌아온다)에 적어 두게 한다. "
     "사용자가 동의하면 run_decrypt(wallet, llm_json, func_id) 를 부른다(다른 파일이면 password_file='<경로>'). "
     "비밀번호 값은 인자로 넘기지 않는다. 평문은 반환되지 않고 secrets/output.<지갑>.txt 에 저장되며, 성공 여부·"
-    "지문 해시·맞은 번호만 돌아온다."
+    "지문 해시·맞은 번호만 돌아온다.",
+    "Ask the user 'Shall we decrypt the installed vault?'. Have them write password candidates not in chat "
+    f"but in {DEFAULT_PASSWORD_FILE} (one per line; with the 'N. password' numbered form, the matching number "
+    "comes back). If the user agrees, call run_decrypt(wallet, llm_json, func_id) (for another file, "
+    "password_file='<path>'). Do not pass the password value as an argument. Plaintext is not returned; it is "
+    "saved to secrets/output.<wallet>.txt, and only success, the fingerprint hash, and the matched number come back."
 )
 
 
-@mcp.tool()
+@mcp.tool(description=_desc("codify"))
 def codify(llm_json: str, func_id: str, selection_response: str = "", decryptor_code: str = "",
            model: str = "", wallet: str = "") -> dict[str, Any]:
     """
@@ -288,8 +478,11 @@ def codify(llm_json: str, func_id: str, selection_response: str = "", decryptor_
         sel_rec = SL.latest_response(str(pkg_path), str(func_id))
     if sel_rec is None:
         return {"status": "selection_response_required", "selected_func": str(func_id),
-                "why": ("선택 응답 원문이 없습니다. 선택 지시문에 대한 답 전체(이유·분석·select=·"
-                        "kdf=·cipher=)를 고치지 않고 selection_response 로 넣어 다시 호출하세요.")}
+                "why": _L("선택 응답 원문이 없습니다. 선택 지시문에 대한 답 전체(이유·분석·select=·"
+                          "kdf=·cipher=)를 고치지 않고 selection_response 로 넣어 다시 호출하세요.",
+                          "No selection response text. Put the full answer to the selection instruction "
+                          "(reason, analysis, select=, kdf=, cipher=) into selection_response unchanged and "
+                          "call again.")}
     stages = sel_rec["parsed"].get("stages") or []
 
     if not decryptor_code.strip():
@@ -300,8 +493,10 @@ def codify(llm_json: str, func_id: str, selection_response: str = "", decryptor_
         return {"status": "code_required", "selected_func": str(func_id),
                 "stage_issues": sel_rec["parsed"].get("stage_issues") or [],
                 "code_prompt": prompt,
-                "next_step": ("code_prompt 대로 `def decrypt(record, password)` 를 짜서 "
-                              "codify(llm_json, func_id, decryptor_code=<코드>) 로 넘기세요.")}
+                "next_step": _L("code_prompt 대로 `def decrypt(record, password)` 를 짜서 "
+                                "codify(llm_json, func_id, decryptor_code=<코드>) 로 넘기세요.",
+                                "Write `def decrypt(record, password)` as code_prompt says and pass it to "
+                                "codify(llm_json, func_id, decryptor_code=<code>).")}
 
     reg = CF.register_code(pkg_path, func_id, decryptor_code)
     if reg.get("status") != "ok":
@@ -310,8 +505,10 @@ def codify(llm_json: str, func_id: str, selection_response: str = "", decryptor_
     return {**reg,
             "reconstruction_prompt": RP.build_prompt(func_id=str(func_id), skel=skel,
                                                      response=sel_rec["response"]),
-            "next_step": ("사용자에게 묻지 않고 바로 reconstruction_prompt 대로 result_skeleton 을 채워 "
-                          "export_verified_flow(result_json) 를 부르세요. 복호화 여부는 export 뒤에 묻습니다.")}
+            "next_step": _L("사용자에게 묻지 않고 바로 reconstruction_prompt 대로 result_skeleton 을 채워 "
+                            "export_verified_flow(result_json) 를 부르세요. 복호화 여부는 export 뒤에 묻습니다.",
+                            "Without asking the user, fill result_skeleton as reconstruction_prompt says and "
+                            "call export_verified_flow(result_json). Ask about decrypting after export.")}
 
 
 # ── 도구 4: 설치 확인 + 실제 복호화 (사용자 동의 후) ──────────────────────────────
@@ -321,50 +518,87 @@ def _decrypt_next_step(res: dict) -> dict:
         # 종결(니모닉까지 복원)이면 성공 안내.
         if res.get("terminal"):
             mn = res.get("mnemonic") or {}
-            extra = f" BIP39 니모닉 {mn.get('words')}단어가 확인됐다고({mn.get('how')}) 함께 알리세요." if mn else ""
-            return {"tell_user": "복호화 성공을 알리고 지문 해시·맞은 번호·평문 저장 경로(revealed_to)를 알려 주세요." + extra}
+            extra = _L(f" BIP39 니모닉 {mn.get('words')}단어가 확인됐다고({mn.get('how')}) 함께 알리세요.",
+                       f" Also tell them a BIP39 mnemonic of {mn.get('words')} words was confirmed "
+                       f"({mn.get('how')}).") if mn else ""
+            return {"tell_user": _L(
+                "복호화 성공을 알리고 지문 해시·맞은 번호·평문 저장 경로(revealed_to)를 알려 주세요.",
+                "Report the decryption success and give the fingerprint hash, the matched number, and the "
+                "plaintext save path (revealed_to).") + extra}
         # 평문이 다른 레코드를 가리키는 인덱스 → 포인터를 따라 한 단계 더 복호화(2단계 체인).
         if res.get("vault_indirection"):
             vi = res["vault_indirection"]
             keys = ", ".join(r.get("key", "") for r in vi.get("referenced_records", []))
-            return {"follow_pointer": (
+            return {"follow_pointer": _L(
                         "복호화 평문에서 BIP39 니모닉을 찾지 못했고, 평문이 저장소의 다른 암호화 레코드를 "
                         f"가리키는 인덱스다. 가리킨 레코드: {keys}. 2단계는 함수 선택부터 새로 한다: 먼저 "
                         "stage2_select(llm_json, referenced_records=<이 결과의 vault_indirection.referenced_records>) "
                         "로 내부 레코드 복호화 함수를 후보에서 고르고 ⑤~⑧ 흐름을 분석한 뒤, stage2_select 로 그 "
                         "선택을 기록한다. 그런 다음 그 분석대로 복호화기를 포인터 추적 단계까지 확장해(record 에 "
                         "저장소 전체가 들어오니 포인터를 따라가면 됨) codify 로 다시 등록하고 run_decrypt 를 다시 "
-                        "부른다. 그 결과에서 니모닉을 다시 확인한다."),
+                        "부른다. 그 결과에서 니모닉을 다시 확인한다.",
+                        "No BIP39 mnemonic was found in the decrypted plaintext; the plaintext is an index "
+                        f"pointing to another encrypted record in storage. Referenced records: {keys}. Stage 2 "
+                        "starts from function selection again: first call "
+                        "stage2_select(llm_json, referenced_records=<this result's "
+                        "vault_indirection.referenced_records>) to choose the inner-record decryption function "
+                        "from the candidates and analyze its ⑤–⑧ flow, then record that selection via "
+                        "stage2_select. Next, as that analysis says, extend the decryptor through the "
+                        "pointer-following step (the whole storage is in record, so just follow the pointer), "
+                        "re-register via codify, and call run_decrypt again. Check for a mnemonic again in that result."),
                     "referenced_records": vi.get("referenced_records", []),
-                    "tell_user": "중간 인덱스까지 복호화됐고, 가리키는 실제 vault 레코드를 2단계로 새로 선택·분석해 한 단계 더 복호화하는 중이라고 알리세요."}
+                    "tell_user": _L(
+                        "중간 인덱스까지 복호화됐고, 가리키는 실제 vault 레코드를 2단계로 새로 선택·분석해 한 단계 더 복호화하는 중이라고 알리세요.",
+                        "Tell them an intermediate index was decrypted and that we are now selecting/analyzing "
+                        "the referenced actual vault record anew (stage 2) and decrypting one more step.")}
         # 니모닉도 포인터도 없음 → 사용자에게 값 확인 허락을 묻는다(평문은 LLM 에 자동 노출하지 않음).
         if res.get("needs_user_review"):
-            q = res["needs_user_review"].get("question", "복호화된 값에서 니모닉을 찾지 못했습니다. 이 값을 열어봐도 될까요?")
+            q = res["needs_user_review"].get("question", _L(
+                "복호화된 값에서 니모닉을 찾지 못했습니다. 이 값을 열어봐도 될까요?",
+                "No mnemonic was found in the decrypted value. May I open this value?"))
             return {"ask_user": q,
-                    "tell_user": (f"복호화는 됐으나 BIP39 니모닉을 찾지 못했다고 알리고, 그대로 물으세요: \"{q}\" "
-                                  "(사용자가 허락하면 revealed_to 경로의 값을 열어 어떤 데이터인지 알려 주세요.)")}
-        return {"tell_user": "복호화 성공을 알리고 지문 해시·맞은 번호·평문 저장 경로(revealed_to)를 알려 주세요."}
+                    "tell_user": _L(
+                        f"복호화는 됐으나 BIP39 니모닉을 찾지 못했다고 알리고, 그대로 물으세요: \"{q}\" "
+                        "(사용자가 허락하면 revealed_to 경로의 값을 열어 어떤 데이터인지 알려 주세요.)",
+                        f"Tell them decryption succeeded but no BIP39 mnemonic was found, and ask exactly: \"{q}\" "
+                        "(if they allow it, open the value at the revealed_to path and tell them what kind of data it is.)")}
+        return {"tell_user": _L(
+            "복호화 성공을 알리고 지문 해시·맞은 번호·평문 저장 경로(revealed_to)를 알려 주세요.",
+            "Report the decryption success and give the fingerprint hash, the matched number, and the "
+            "plaintext save path (revealed_to).")}
     if not res.get("installed"):
-        return {"tell_user": "이 PC 에서 해당 확장의 vault 를 찾지 못했다고 알리세요."}
+        return {"tell_user": _L("이 PC 에서 해당 확장의 vault 를 찾지 못했다고 알리세요.",
+                                "Tell them the extension's vault was not found on this PC.")}
     if not res.get("candidates_total"):
-        return {"tell_user": f"비밀번호 후보가 없습니다. {DEFAULT_PASSWORD_FILE} 에 후보를 적은 뒤 다시 '돌려'라고 "
-                             "하면 된다고 알리세요(값을 채팅에 적지 않게)."}
+        return {"tell_user": _L(
+            f"비밀번호 후보가 없습니다. {DEFAULT_PASSWORD_FILE} 에 후보를 적은 뒤 다시 '돌려'라고 하면 된다고 알리세요(값을 채팅에 적지 않게).",
+            f"There are no password candidates. Tell them to write candidates in {DEFAULT_PASSWORD_FILE} and say "
+            "'go ahead' again (without writing the values in chat).")}
     tried = res.get("tried") or res.get("candidates_total")
-    tell = (f"후보 비밀번호 {tried}개가 모두 맞지 않았다고(note 포함) 알리고, 다른 후보가 있으면 "
-            f"{DEFAULT_PASSWORD_FILE}(또는 다른 파일)에 적어 다시 돌릴지 물으세요.")
+    tell = _L(f"후보 비밀번호 {tried}개가 모두 맞지 않았다고(note 포함) 알리고, 다른 후보가 있으면 "
+              f"{DEFAULT_PASSWORD_FILE}(또는 다른 파일)에 적어 다시 돌릴지 물으세요.",
+              f"Tell them all {tried} candidate passwords failed (include note), and ask whether to write other "
+              f"candidates in {DEFAULT_PASSWORD_FILE} (or another file) and run again.")
     left = (res.get("revision") or {}).get("fixes_left", 0)
     if left > 0 and (res.get("failures") or res.get("failure")):
-        return {"fix_decryptor": (
+        return {"fix_decryptor": _L(
                     f"failures(예외 종류·생성 코드 줄·호출 체인)를 보고 원인이 복호화기 코드라고 판단되면 고쳐서 "
                     f"codify(llm_json, func_id, decryptor_code=<고친 코드>) 로 다시 등록하고 run_decrypt 를 다시 "
                     f"부를 수 있다(남은 수정 {left}회). 근거는 code_prompt 의 [2]·[4] 와 이 보고뿐이며, 비밀번호 "
-                    f"불일치로 보이면(모든 후보가 같은 복호화·인증 줄에서 실패) 고치지 말고 사용자에게 알린다."),
+                    f"불일치로 보이면(모든 후보가 같은 복호화·인증 줄에서 실패) 고치지 말고 사용자에게 알린다.",
+                    f"If, from failures (exception kind, generated-code line, call chain), you judge the cause is "
+                    f"the decryptor code, you may fix it and re-register via codify(llm_json, func_id, "
+                    f"decryptor_code=<fixed code>) and call run_decrypt again ({left} fixes left). The only "
+                    f"grounds are [2] and [4] of code_prompt and this report; if it looks like a password "
+                    f"mismatch (all candidates fail at the same decryption/authentication line), do not fix it — "
+                    f"tell the user."),
                 "tell_user": tell}
     used_up = left == 0 and (res.get("revision") or {}).get("revision", 0) > 1
-    return {"tell_user": tell + (" 복호화기 수정 한도도 모두 썼다고 알리세요." if used_up else "")}
+    return {"tell_user": tell + (_L(" 복호화기 수정 한도도 모두 썼다고 알리세요.",
+                                    " Also tell them the decryptor-fix limit is used up.") if used_up else "")}
 
 
-@mcp.tool()
+@mcp.tool(description=_desc("run_decrypt"))
 def run_decrypt(
     wallet: str,
     llm_json: str,
@@ -413,8 +647,10 @@ def run_decrypt(
     dpath = CF.generated_path_for(pkg_abs, func_id)
     if not Path(dpath).exists():
         return {"wallet": wallet, "success": False, "status": "not_codified", "func_id": str(func_id),
-                "next_step": ("codify(llm_json, func_id, decryptor_code=...) 로 선택된 흐름의 복호화기를 "
-                              "먼저 등록한 뒤 run_decrypt 를 다시 호출하세요.")}
+                "next_step": _L("codify(llm_json, func_id, decryptor_code=...) 로 선택된 흐름의 복호화기를 "
+                                "먼저 등록한 뒤 run_decrypt 를 다시 호출하세요.",
+                                "First register the selected flow's decryptor via codify(llm_json, func_id, "
+                                "decryptor_code=...), then call run_decrypt again.")}
     extra: dict[str, Any] = {}
     if extractor_code.strip():
         tag = ext_id or wallet
@@ -423,8 +659,10 @@ def run_decrypt(
             return {"wallet": wallet, "success": False, "status": "extractor_invalid",
                     "issues": reg["issues"], "signature": reg["signature"],
                     "allowed_imports": reg["allowed_imports"],
-                    "reason": "추출기 코드가 계약(def extract(records, ext_id))·안전 검증을 통과하지 못함. "
-                              "issues 를 보고 고쳐 다시 넘기세요."}
+                    "reason": _L("추출기 코드가 계약(def extract(records, ext_id))·안전 검증을 통과하지 못함. "
+                                 "issues 를 보고 고쳐 다시 넘기세요.",
+                                 "The extractor code did not pass the contract (def extract(records, ext_id)) "
+                                 "and safety checks. See issues, fix it, and pass it again.")}
         extractor_path = reg["path"]
         extra["extractor_path"] = extractor_path
     n = CF.run_index(pkg_abs, func_id)   # n 차 실행이면 평문도 output.<지갑>_n.txt 로 분리
@@ -468,7 +706,7 @@ def _ground_functions(result: dict, pkg: dict[str, Any]) -> tuple[set[str], set[
     return by_ledger, by_package, declared
 
 
-@mcp.tool()
+@mcp.tool(description=_desc("export_verified_flow"))
 def export_verified_flow(
     result_json: str,
     output_prefix: str = "out/llm_output/decrypt_flow/verified_result",
@@ -584,7 +822,7 @@ def export_verified_flow(
     html_path = out_dir / f"{key}_verified_function_graph.html"
     png_en = html_path.with_suffix(".png")                      # 렌더러 규칙: 영문 <stem>.png
     png_ko = html_path.with_name(html_path.stem + "_ko.png")    #             한글 <stem>_ko.png
-    wallet = key if key in PD.WALLETS else "<지갑 이름 또는 라벨(+ ext_id)>"
+    wallet = key if key in PD.WALLETS else _L("<지갑 이름 또는 라벨(+ ext_id)>", "<wallet name or label (+ ext_id)>")
     return {"status": "ok", "wallet_key": key, "result_json": str(json_path),
             "algorithm": result.get("algorithm", []),
             "algorithm_gaps": RP.algorithm_gaps(result.get("algorithm", [])),
@@ -593,7 +831,8 @@ def export_verified_flow(
             "png_en": str(png_en) if png_en.exists() and not {"png", "png_en"} & set(excluded) else None,
             "excluded": excluded,
             "log_tail": log[-1000:],
-            "next_step": {"tell_user": "html 경로를 알리세요(분석 끝).", "ask_user": _PASSWORD_GUIDE,
+            "next_step": {"tell_user": _L("html 경로를 알리세요(분석 끝).",
+                                          "Give the html path (analysis complete)."), "ask_user": _PASSWORD_GUIDE,
                           "tool": "run_decrypt",
                           "args": {"wallet": wallet, "llm_json": pkg_abs, "func_id": func}}}
 

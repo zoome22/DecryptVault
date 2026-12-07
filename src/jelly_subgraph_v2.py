@@ -12,11 +12,16 @@ BFS 로 서브 그래프를 만든 뒤, 역할 분류·파라미터 출처 추�
 
 import json
 import argparse
+import os
 import sys
 import bisect
 import functools
 from pathlib import Path
 from collections import defaultdict, deque
+
+# 언어 스위치: DV_LANG=en 이면 증거 패키지에 들어가는 사람이 읽는 주석(decrypt_output 체인 설명)을
+# 영어로 쓴다. 번역만 — 구조·값·체인(함수 id)·순서는 바꾸지 않는다. 기본은 한국어(과거 실행 재현).
+_DV_EN = os.environ.get("DV_LANG", "").lower() == "en"
 
 
 # require_all 의 튜플 항목은 '이 가운데 하나'를 뜻한다(API 별칭·표기 대소문자).
@@ -3178,10 +3183,11 @@ def build_flow_summary(target_funcs, nodes, edges, roles, jelly, sources, param_
                     "value": expr, "detail": label, "from_func": fid,
                 })
         for f, var, name, path in chain_recs:
+            _tail = (f" (value {var} is the decryption output of {path[-1]})" if _DV_EN
+                     else f" (값 {var} 는 {path[-1]} 의 복호화 출력)")
             crypto_parameters.append({
                 "name": var, "provenance": "decrypt_output",
-                "value": f"{f}: {var} = {name}() → " + " → ".join(path)
-                         + f" (값 {var} 는 {path[-1]} 의 복호화 출력)",
+                "value": f"{f}: {var} = {name}() → " + " → ".join(path) + _tail,
                 "from_func": path[-1],
             })
         status = "COMPLETE" if not missing else ("PARTIAL" if coverage["decryption"] else "INSUFFICIENT")

@@ -14,11 +14,16 @@ from __future__ import annotations
 
 import collections
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any, Optional
 
-VERSION = "v12"
+# 언어 스위치: DV_LANG=en 이면 영어 지시문·고정 문구를 쓴다. 기본(미설정)은 한국어로,
+# 과거(한국어) 실행을 그대로 재현한다. 구조·규칙·후보 선정·수치는 바꾸지 않는다(번역만).
+EN = os.environ.get("DV_LANG", "").lower() == "en"
+
+VERSION = "v12-en" if EN else "v12"
 
 # 라이브러리 표시(논문 3장): JSON 지갑 가져오기(JSON_wallet)·저수준 암호 라이브러리(lowlevel_library).
 LIB_FLAGS = ("JSON_wallet", "lowlevel_library")
@@ -26,7 +31,7 @@ LIB_FLAGS = ("JSON_wallet", "lowlevel_library")
 # 후보·흐름 함수 소스 조각 길이(코드 작성 지시문도 같은 값). 이보다 긴 후보는 모듈 전체를 감싼 함수다.
 SNIPPET_CHARS = 800
 
-TEMPLATE = """증거 패키지만 근거로 판단한다.
+_TEMPLATE_KO = """증거 패키지만 근거로 판단한다.
 
 [과제] 저장된 vault 레코드와 비밀번호로 영속 seed vault를 복호화하는 함수 하나를 후보에서 고르고, 그 복호화 흐름을 분석한다.
 
@@ -50,6 +55,49 @@ cipher=<암호·모드 또는 미확인>
 {FLOW}
 ----
 """
+
+# 영어판(DV_LANG=en). final_run_en/prompts/stage1_v12-en.txt 와 글자까지 같다.
+_TEMPLATE_EN = """Base your judgment only on the evidence package.
+
+[Task] From the candidates, choose the one function that decrypts the persistent seed vault using the stored vault record and the password, and analyze its decryption flow.
+
+[Criterion] Flow completeness is how fully a vault-decryption flow satisfies the four stages (vault load, KDF, decryption, plaintext interpretation). For each candidate, use the sources of its flow functions and their call relations to compare how fully the four stages are satisfied and where the values come from (whether they come from the stored record), and choose the highest.
+
+[Output]
+Reason: one sentence
+Analysis: one line per stage, specific enough to be translated into code; at the end of each line, write the functions that do that work as {func <id>, …}. If it is not in the evidence, write 'unconfirmed'.
+①Vault load: storage location and format, fields and encoding
+②KDF: password processing, KDF name, parameter values and their source
+③Decryption: cipher and mode, nonce/IV, MAC/tag verification
+④Plaintext interpretation: plaintext format and the value extracted
+A role repeats if the flow requires it. Number a repeated role by round (e.g., ②-2), and state which input of the next round each round's output feeds into.
+select=<func id>
+kdf=<KDF or unconfirmed>
+cipher=<cipher and mode, or unconfirmed>
+
+---- Evidence package ----
+{CANDIDATES}
+
+{FLOW}
+----
+"""
+
+TEMPLATE = _TEMPLATE_EN if EN else _TEMPLATE_KO
+
+# 지시문에 박히는 고정 문구(한/영). final_run_en/prompts/labels_en.md 대응표 그대로.
+HDR_CANDIDATES = "## Candidates" if EN else "## 후보"
+LIB_EXCLUDE_NOTE = (
+    "Excluded by library flag (JSON_wallet = external keystore import, "
+    "lowlevel_library = generic cipher-mode library): " if EN else
+    "라이브러리 표시로 제외(JSON_wallet=외부 keystore 가져오기, lowlevel_library=범용 "
+    "암호 모드 라이브러리): ")
+PARAMS_LABEL = "- Parameters (value@function): " if EN else "- 파라미터(값@함수): "
+NO_SOURCE_EXTRACT = "(source extraction failed)" if EN else "(소스 추출 실패)"
+HDR_FLOW_PER = "## Flow functions per candidate" if EN else "## 후보별 흐름 함수"
+HDR_CALL_RELATIONS = "## Call relations" if EN else "## 호출 관계"
+HDR_FLOW_SOURCES = "## Flow function sources" if EN else "## 흐름 함수 소스"
+NONE_WORD = "none" if EN else "없음"
+NO_SOURCE_PKG = "(no source in package)" if EN else "(패키지에 소스 없음)"
 
 
 def _is_library(c: dict[str, Any]) -> bool:
@@ -140,10 +188,9 @@ def render_candidates(pkg: dict[str, Any], jelly: Optional[str] = None,
     libs = [] if include_libs else [c for c in cands if _is_library(c)]
     missing = [str(c["decrypt_function_id"]) for c in keep if not code_of(byid, str(c["decrypt_function_id"]))]
     snips = _snippets(missing, jelly, src_dir)
-    lines = ["## 후보\n"]
+    lines = [HDR_CANDIDATES + "\n"]
     if libs:
-        lines.append("라이브러리 표시로 제외(JSON_wallet=외부 keystore 가져오기, lowlevel_library=범용 "
-                     "암호 모드 라이브러리): "
+        lines.append(LIB_EXCLUDE_NOTE
                      + ", ".join(f"func {c['decrypt_function_id']}({'·'.join(k for k in LIB_FLAGS if c.get(k))})"
                                  for c in libs) + "\n")
     for c in keep:
@@ -163,8 +210,8 @@ def render_candidates(pkg: dict[str, Any], jelly: Optional[str] = None,
         else:
             lines.append(f"### func {fid}")
         if cps:
-            lines.append(f"- 파라미터(값@함수): {'; '.join(cps)}")
-        lines.append("```js\n" + (code or "(소스 추출 실패)") + "\n```\n")
+            lines.append(f"{PARAMS_LABEL}{'; '.join(cps)}")
+        lines.append("```js\n" + (code or NO_SOURCE_EXTRACT) + "\n```\n")
     return "\n".join(lines).rstrip()
 
 
@@ -180,23 +227,23 @@ def render_flow(pkg: dict[str, Any], include_libs: bool = False) -> str:
     """후보별 흐름 함수·호출 관계(합집합 한 번)·흐름 함수 소스(후보가 아닌 함수만 한 번씩)."""
     cand_ids = {str(c["decrypt_function_id"]) for c in pkg.get("decrypt_candidates", [])}
     byid = nodes_by_id(pkg)
-    lines = ["## 후보별 흐름 함수"]
+    lines = [HDR_FLOW_PER]
     union: set[str] = set()
     shared: list[str] = []
     for fid, flow in candidate_flows(pkg, include_libs).items():
         union |= flow
         members = sorted(flow - {fid}, key=num_key)
-        lines.append(f"- func {fid}: {', '.join(members) if members else '없음'}")
+        lines.append(f"- func {fid}: {', '.join(members) if members else NONE_WORD}")
         shared += [i for i in sorted(flow, key=num_key) if i not in cand_ids and i not in shared]
     callees = callee_map(edges(pkg), union)
-    lines.append("\n## 호출 관계")
-    lines += [f"- {a} → {', '.join(bs)}" for a, bs in callees.items()] or ["- 없음"]
-    lines.append("\n## 흐름 함수 소스")
+    lines.append("\n" + HDR_CALL_RELATIONS)
+    lines += [f"- {a} → {', '.join(bs)}" for a, bs in callees.items()] or ["- " + NONE_WORD]
+    lines.append("\n" + HDR_FLOW_SOURCES)
     if not shared:
-        lines.append("없음")
+        lines.append(NONE_WORD)
     for nid in shared:
         code = code_of(byid, nid)
-        lines.append(f"### func {nid}\n```js\n" + (code or "(패키지에 소스 없음)") + "\n```")
+        lines.append(f"### func {nid}\n```js\n" + (code or NO_SOURCE_PKG) + "\n```")
     return "\n".join(lines)
 
 
@@ -230,9 +277,9 @@ def build_prompt_from_file(llm_json: str) -> str:
 # 달리 (1) 과제가 포인터가 가리킨 내부 레코드로 좁혀지고, (2) 기준이 흐름완결성이 아니라 '내부
 # 레코드 암호 스킴 일치'이며, (3) 1단계에서 라이브러리로 제외된 후보(외부 keystore 가져오기 =
 # 내부 keystore 복호화기)도 후보에 포함된다. 분석은 ⑤~⑧(1단계 ①~④에 이어지는 역할 순서)로 쓴다.
-VERSION_STAGE2 = "v12-stage2"
+VERSION_STAGE2 = "v12-stage2-en" if EN else "v12-stage2"
 
-STAGE2_TEMPLATE = """증거 패키지만 근거로 판단한다.
+_STAGE2_TEMPLATE_KO = """증거 패키지만 근거로 판단한다.
 
 [맥락] 1단계 복호화 평문이 최종 니모닉이 아니라 저장소의 다른 암호화 레코드를 가리키는 '포인터'였다(vault indirection). 1단계 함수는 이미 정해졌고, 이제 그 포인터가 가리킨 '내부 레코드'를 복호화하는 함수를 후보에서 새로 고르고 분석한다.
 
@@ -261,11 +308,47 @@ cipher=<암호·모드 또는 미확인>
 ----
 """
 
+# 영어판(DV_LANG=en). final_run_en/prompts/stage2_v12-stage2-en.txt 와 글자까지 같다.
+_STAGE2_TEMPLATE_EN = """Base your judgment only on the evidence package.
+
+[Context] The stage-1 decrypted plaintext was not the final mnemonic but a 'pointer' to another encrypted record in storage (vault indirection). The stage-1 function has already been determined; now choose anew, from the candidates, the function that decrypts the 'inner record' the pointer refers to, and analyze it.
+
+[Task] From the candidates, choose the one function that decrypts the inner record referenced by the pointer ([Inner record structure] below), and analyze its decryption flow (⑤–⑧). Inner records are commonly in the Web3 keystore v3 / wallet-core StoredKey format: crypto{cipher, cipherparams.iv, ciphertext, kdf, kdfparams, mac}.
+
+[Criterion] Stage 1 was chosen by the completeness of the outer-vault decryption flow (how fully it satisfies the four stages). Stage 2 is chosen by 'inner-record crypto-scheme match': the candidate that performs the same cipher and KDF as the inner record's crypto.cipher and crypto.kdf (structure below) is the stage-2 decryption function. Candidates excluded in stage 1 by a library flag (JSON_wallet = external keystore import) are included here, because in stage 2 they can be the 'inner keystore record decryptor'. For each candidate, compare its parameters (cipher, kdf) and source against the inner-record scheme, and choose the one that matches best.
+
+[Inner record structure]
+{INNER_RECORD}
+
+[Output]
+Reason: one sentence (why this candidate decrypts the inner record)
+Analysis: one line per stage below, specific enough to be translated into code; at the end of each line, write the functions that do that work as {func <id>}. If it is not in the evidence, write 'unconfirmed'.
+⑤Inner record load: fields and encoding (hex/base64) of the record the pointer refers to
+⑥KDF: KDF name, parameter values and their source (record kdfparams), split of the derived key (cipher key / MAC key)
+⑦Decryption: cipher and mode, IV, MAC verification (e.g., keccak256(MAC key‖ciphertext)==mac)
+⑧Plaintext interpretation: inner plaintext format and the final value extracted (BIP39 mnemonic)
+select=<func id>
+kdf=<KDF or unconfirmed>
+cipher=<cipher and mode, or unconfirmed>
+
+---- Evidence package (stage 2: all candidates) ----
+{CANDIDATES}
+
+{FLOW}
+----
+"""
+
+STAGE2_TEMPLATE = _STAGE2_TEMPLATE_EN if EN else _STAGE2_TEMPLATE_KO
+
 
 def _render_inner_record(referenced_records: Optional[list]) -> str:
     """포인터가 가리킨 내부 레코드의 키·형태(값 제외)를 그린다. run_decrypt 의
     vault_indirection.referenced_records([{key, shape}])를 그대로 넣는다. 없으면 일반형 설명."""
     if not referenced_records:
+        if EN:
+            return ("(See vault_indirection.referenced_records in the stage-1 run_decrypt result. "
+                    "General form: crypto{cipher: str, cipherparams{iv: str}, ciphertext: str, kdf: str, "
+                    "kdfparams{dklen, n, p, r, salt}, mac: str} — values are hex/base64, all read from the record.)")
         return ("(1단계 run_decrypt 결과의 vault_indirection.referenced_records 를 참고. 일반형: "
                 "crypto{cipher: str, cipherparams{iv: str}, ciphertext: str, kdf: str, "
                 "kdfparams{dklen, n, p, r, salt}, mac: str} — 값은 hex/base64, 모두 레코드에서 읽음.)")

@@ -49,6 +49,13 @@ for _p in (_HERE, os.path.join(_HERE, "decryptors"), os.path.join(_HERE, "wallet
 import wallet_parser as _wp  # src/ 의 vault 리더
 WALLETS = tuple(_wp.EXT_IDS)
 
+from selection_protocol import EN  # (src) 언어 스위치: DV_LANG=en 이면 LLM·사용자 대상 문구를 영어로
+
+
+def _L(ko: str, en: str) -> str:
+    """DV_LANG 에 따라 한/영 문구를 고른다(LLM·사용자에게 보이는 note·reason·질문 전용)."""
+    return en if EN else ko
+
 
 def _h(x) -> str | None:
     """평문의 지문(SHA-256 앞 12자리). 평문 자체는 절대 반환하지 않는다."""
@@ -99,9 +106,9 @@ def _render_plaintext(pt) -> str:
         text = str(obj)
     if not phrases:
         return text
-    head = ["# 니모닉 (복호화된 복구 구문)"]
+    head = [_L("# 니모닉 (복호화된 복구 구문)", "# Mnemonic (decrypted recovery phrase)")]
     head += [f"[{i}] {ph}" for i, ph in enumerate(phrases, 1)]
-    head.append("\n# ── 원본 평문 ──")
+    head.append(_L("\n# ── 원본 평문 ──", "\n# ── Original plaintext ──"))
     return "\n".join(head) + "\n" + text
 
 
@@ -150,7 +157,8 @@ def check_installed() -> dict:
     MCP 에서는 run_decrypt 를 비밀번호 없이 부르면 그 지갑의 설치 여부를 돌려준다."""
     avail = set(_wp.available())
     return {"installed": {w: (w in avail) for w in WALLETS},
-            "note": "설치=해당 확장의 Local Extension Settings/IndexedDB 에서 LevelDB 가 읽힘."}
+            "note": _L("설치=해당 확장의 Local Extension Settings/IndexedDB 에서 LevelDB 가 읽힘.",
+                       "installed = LevelDB was read from the extension's Local Extension Settings/IndexedDB.")}
 
 
 def storage_shape(target: str) -> dict:
@@ -171,7 +179,8 @@ def _make_attempt(target: str, decryptor_path: str, extractor_path: str = ""):
     """
     if not decryptor_path:
         return None, {"stage": "load", "error_type": None,
-                      "note": "복호화기가 없다. codify 로 선택된 흐름의 복호화기(decryptor_code)를 먼저 등록하라."}
+                      "note": _L("복호화기가 없다. codify 로 선택된 흐름의 복호화기(decryptor_code)를 먼저 등록하라.",
+                                 "No decryptor. Register the selected flow's decryptor (decryptor_code) via codify first.")}
     from generated_runner import DECRYPTOR, ContractError, failure_report, load, validate  # type: ignore
     with open(decryptor_path, encoding="utf-8") as fh:
         code = fh.read()
@@ -198,12 +207,14 @@ def _make_attempt(target: str, decryptor_path: str, extractor_path: str = ""):
         except Exception as ex:
             return None, {"stage": "decrypt", **failure_report(ex, code, DECRYPTOR)}
         if pt is None:
-            return None, {"stage": "decrypt", "error_type": None, "note": "decrypt() 가 None 을 반환"}
+            return None, {"stage": "decrypt", "error_type": None,
+                          "note": _L("decrypt() 가 None 을 반환", "decrypt() returned None")}
         return pt, None
     return attempt, None
 
 
-_SUCCESS_NOTE = "LLM 생성 복호화기 (선택된 흐름 → 토대 조립, 검증·축소 네임스페이스 실행)"
+_SUCCESS_NOTE = _L("LLM 생성 복호화기 (선택된 흐름 → 토대 조립, 검증·축소 네임스페이스 실행)",
+                   "LLM-generated decryptor (selected flow → primitive assembly, run in a verified reduced namespace)")
 _MAX_FAILURE_KINDS = 5
 
 
@@ -241,10 +252,10 @@ def _candidates(password, passwords, password_file) -> list:
             out.append((p, label))
 
     if password:
-        _add(password, "직접 제공")
+        _add(password, _L("직접 제공", "direct"))
     if passwords:
         for i, p in enumerate(passwords):
-            _add(p, f"목록 {i + 1}번")
+            _add(p, _L(f"목록 {i + 1}번", f"list #{i + 1}"))
     if password_file:
         fp = _find(password_file, os.path.join(_ROOT, password_file))
         if os.path.exists(fp):
@@ -255,9 +266,9 @@ def _candidates(password, passwords, password_file) -> list:
                         continue
                     m = _LABEL_RE.match(s)
                     if m:
-                        _add(m.group(2), f"{m.group(1)}번")
+                        _add(m.group(2), _L(f"{m.group(1)}번", f"#{m.group(1)}"))
                     else:
-                        _add(s, f"{lineno}번째 줄")
+                        _add(s, _L(f"{lineno}번째 줄", f"line {lineno}"))
     return out
 
 
@@ -282,16 +293,18 @@ def run(wallet: str, password: str = "", passwords=None, password_file: str = ""
     wallet = (wallet or "").strip().lower()
     # 확장 ID 를 아는 지갑은 이름으로, 임의 확장은 ext_id 로 읽는다(저장소 전체 record 는 범용).
     if not ext_id and wallet not in WALLETS:
-        return {"wallet": wallet, "error": f"지원 지갑 아님. {list(WALLETS)} 중 하나. "
-                                           "(임의 확장은 ext_id 로 준다)"}
+        return {"wallet": wallet, "error": _L(
+            f"지원 지갑 아님. {list(WALLETS)} 중 하나. (임의 확장은 ext_id 로 준다)",
+            f"Unsupported wallet. One of {list(WALLETS)}. (For an arbitrary extension, pass ext_id.)")}
     target = ext_id or wallet
     if not _wp.storage_dirs(target):
         return {
             "wallet": wallet,
             "installed": False,
             "success": False,
-            "note": "이 PC 의 Chrome 프로필에서 해당 확장 vault 를 찾지 못함 "
-                    "(미설치이거나 다른 프로필/브라우저).",
+            "note": _L("이 PC 의 Chrome 프로필에서 해당 확장 vault 를 찾지 못함 (미설치이거나 다른 프로필/브라우저).",
+                       "The extension's vault was not found in this PC's Chrome profile "
+                       "(not installed, or a different profile/browser)."),
         }
 
     cands = _candidates(password, passwords, password_file)
@@ -300,7 +313,8 @@ def run(wallet: str, password: str = "", passwords=None, password_file: str = ""
             "wallet": wallet,
             "installed": True,
             "success": False,
-            "note": "설치는 확인됨. 복호화를 실행하려면 비밀번호(또는 비밀번호 리스트)가 필요함.",
+            "note": _L("설치는 확인됨. 복호화를 실행하려면 비밀번호(또는 비밀번호 리스트)가 필요함.",
+                       "Installation confirmed. A password (or password list) is required to run decryption."),
         }
 
     from generated_runner import failure_summary  # type: ignore
@@ -308,7 +322,8 @@ def run(wallet: str, password: str = "", passwords=None, password_file: str = ""
     if attempt is None:
         return {"wallet": wallet, "installed": True, "success": False, "candidates_total": len(cands),
                 "tried": 0, "failure": extract_err,
-                "note": f"vault 읽기/복호화기 적용 실패: {failure_summary(extract_err)}"}
+                "note": _L(f"vault 읽기/복호화기 적용 실패: {failure_summary(extract_err)}",
+                           f"vault read / decryptor application failed: {failure_summary(extract_err)}")}
 
     tried = 0
     failures = []
@@ -335,10 +350,15 @@ def run(wallet: str, password: str = "", passwords=None, password_file: str = ""
                             "referenced_records": [
                                 {"key": k, "shape": _wp.shape(_storage[k])} for k in ind["referenced_records"]
                             ],
-                            "note": "이 복호화 평문에서 BIP39 니모닉을 찾지 못했고, 평문이 다른 저장소 "
-                                    "레코드를 가리키는 인덱스로 보인다. 아래 레코드를 복호화하는 단계를 "
-                                    "복호화기에 이어서 작성하라(record 에 저장소 전체가 들어오므로 포인터를 "
-                                    "따라가 한 번 더 복호화). 그 결과에서 다시 니모닉을 확인한다.",
+                            "note": _L(
+                                "이 복호화 평문에서 BIP39 니모닉을 찾지 못했고, 평문이 다른 저장소 "
+                                "레코드를 가리키는 인덱스로 보인다. 아래 레코드를 복호화하는 단계를 "
+                                "복호화기에 이어서 작성하라(record 에 저장소 전체가 들어오므로 포인터를 "
+                                "따라가 한 번 더 복호화). 그 결과에서 다시 니모닉을 확인한다.",
+                                "No BIP39 mnemonic was found in this decrypted plaintext, and the plaintext "
+                                "looks like an index pointing to another storage record. Continue the decryptor "
+                                "with a step that decrypts the record below (the whole storage is in record, so "
+                                "follow the pointer and decrypt once more). Then check for a mnemonic again in that result."),
                         }
                     else:
                         need_review = True
@@ -348,12 +368,17 @@ def run(wallet: str, password: str = "", passwords=None, password_file: str = ""
             # 평문은 파일로만 내보내고(반환엔 경로만), 사용자 확인용으로 저장해 둔다.
             revealed_to = _emit_plaintext(wallet, pt, reveal_file, print_plain, reveal_suffix)
             if mnem is not None:
-                n = f"BIP39 니모닉 {mnem['words']}단어 확인({mnem['how']})."
+                n = _L(f"BIP39 니모닉 {mnem['words']}단어 확인({mnem['how']}).",
+                       f"BIP39 mnemonic confirmed: {mnem['words']} words ({mnem['how']}).")
                 note = f"{_SUCCESS_NOTE} — {n}"
             elif indirection is not None:
-                note = "인덱스/포인터가 복호화됨(니모닉 아님) — 가리키는 레코드를 한 단계 더 복호화해야 한다."
+                note = _L("인덱스/포인터가 복호화됨(니모닉 아님) — 가리키는 레코드를 한 단계 더 복호화해야 한다.",
+                          "An index/pointer was decrypted (not a mnemonic) — the referenced record must be "
+                          "decrypted one more step.")
             else:
-                note = "복호화는 됐으나 BIP39 니모닉을 찾지 못함 — 이 값을 열어 확인해도 될지 사용자에게 물어야 한다."
+                note = _L("복호화는 됐으나 BIP39 니모닉을 찾지 못함 — 이 값을 열어 확인해도 될지 사용자에게 물어야 한다.",
+                          "Decryption succeeded but no BIP39 mnemonic was found — ask the user whether this value "
+                          "may be opened and checked.")
             out = {
                 "wallet": wallet,
                 "installed": True,
@@ -375,9 +400,13 @@ def run(wallet: str, password: str = "", passwords=None, password_file: str = ""
                 out["vault_indirection"] = indirection
             if need_review:
                 out["needs_user_review"] = {
-                    "question": "복호화된 평문에서 BIP39 니모닉을 찾지 못했습니다. 이 값을 열어봐도 될까요? "
-                                "아니면 제가 열어보고 알려드릴까요?",
-                    "plaintext_path": revealed_to or "(저장 안 됨: reveal 경로 지정 필요)",
+                    "question": _L(
+                        "복호화된 평문에서 BIP39 니모닉을 찾지 못했습니다. 이 값을 열어봐도 될까요? "
+                        "아니면 제가 열어보고 알려드릴까요?",
+                        "No BIP39 mnemonic was found in the decrypted plaintext. May I open this value? "
+                        "Or shall I open it and tell you what it is?"),
+                    "plaintext_path": revealed_to or _L("(저장 안 됨: reveal 경로 지정 필요)",
+                                                         "(not saved: specify a reveal path)"),
                 }
             if revealed_to:
                 out["revealed_to"] = revealed_to   # 평문이 아니라 '저장 경로'만
@@ -392,10 +421,15 @@ def run(wallet: str, password: str = "", passwords=None, password_file: str = ""
         "tried": tried,
         # 정제된 실패 보고(예외 종류·생성 코드 줄·호출 체인·코드 상수 메시지). 값은 담지 않는다.
         "failures": groups,
-        "note": (f"후보 {tried}개 모두 불일치. 가장 많은 실패({groups[0]['count']}회): "
-                 f"{failure_summary(groups[0])}") if groups else f"후보 {tried}개 모두 불일치.",
-        "hint": ("모든 후보가 같은 줄의 복호화·인증 단계(예: InvalidTag)에서 실패하면 비밀번호 불일치이거나 "
-                 "그 앞 단계(KDF·키 길이·인코딩)가 틀린 것이다. 다른 단계·예외(TypeError, KeyError 등)면 코드 오류다."),
+        "note": (_L(f"후보 {tried}개 모두 불일치. 가장 많은 실패({groups[0]['count']}회): {failure_summary(groups[0])}",
+                    f"All {tried} candidates mismatched. Most common failure ({groups[0]['count']}x): "
+                    f"{failure_summary(groups[0])}") if groups
+                 else _L(f"후보 {tried}개 모두 불일치.", f"All {tried} candidates mismatched.")),
+        "hint": _L("모든 후보가 같은 줄의 복호화·인증 단계(예: InvalidTag)에서 실패하면 비밀번호 불일치이거나 "
+                   "그 앞 단계(KDF·키 길이·인코딩)가 틀린 것이다. 다른 단계·예외(TypeError, KeyError 등)면 코드 오류다.",
+                   "If all candidates fail at the same decryption/authentication line (e.g., InvalidTag), it's a "
+                   "password mismatch or a wrong earlier step (KDF, key length, encoding). A different "
+                   "step/exception (TypeError, KeyError, etc.) is a code error."),
     }
 
 

@@ -13,7 +13,8 @@
       ],
       "main_nodes_sha256": "a72e588e7f92564012f63c10d4195bf3f97e3961deb3b1e6649de6c20c0f12a8",
       "select": "73943",
-      "fingerprint": "fb65fca6c820"
+      "plaintext_fingerprint": "fb65fca6c820",
+      "mnemonic_fingerprint": "5ecf595efc0b"
     },
     "rabby": {
       "callgraph": "rabby-0.94.15/callgraph/background.callgraph.json",
@@ -34,7 +35,8 @@
       ],
       "main_nodes_sha256": "3aadf7b920f1e17642f07be4dbd56d8b0e20f3d2b26538c38477b94479df4201",
       "select": "16019",
-      "fingerprint": "94fa4647ba0d"
+      "plaintext_fingerprint": "94fa4647ba0d",
+      "mnemonic_fingerprint": "765a11e38889"
     },
     "coinbase": {
       "callgraph": "coinbase-3.151.0/callgraph/extension.callgraph.json",
@@ -55,7 +57,8 @@
       ],
       "main_nodes_sha256": "5160d6907ed6b12ccb8f578325ee47c635cdd48cf90e4d995781af7883235652",
       "select": "27818",
-      "fingerprint": "765a11e38889"
+      "plaintext_fingerprint": "765a11e38889",
+      "mnemonic_fingerprint": "765a11e38889"
     },
     "phantom": {
       "callgraph": "phantom-26.38.1/callgraph/background.callgraph.json",
@@ -86,7 +89,8 @@
       ],
       "main_nodes_sha256": "95614bf22835a9e63693e3d09854dcfa97241fcebc294f9b87dca127d74e98e6",
       "select": "30041",
-      "fingerprint": "bd569f8b7407"
+      "plaintext_fingerprint": "bd569f8b7407",
+      "mnemonic_fingerprint": "765a11e38889"
     },
     "trust": {
       "callgraph": "trust/jelly_result.json",
@@ -104,7 +108,8 @@
       "main_nodes_sha256": "3ed7c23947d74a76749c3316a60742e6d3b18ed7c300c67e9aeddeca6e40f9e0",
       "select": "113920",
       "stage2": "110409",
-      "fingerprint": "f1bb57b72f5e"
+      "plaintext_fingerprint": "f1bb57b72f5e",
+      "mnemonic_fingerprint": "f1bb57b72f5e"
     }
   }
 }

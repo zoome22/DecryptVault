@@ -203,13 +203,13 @@ def value_format(s):
     return "|".join(fmts) or "text"
 
 
-def shape(o, depth=0):
+def shape(o, depth=0, width=60):
     if isinstance(o, dict):
         if depth >= 4:
             return "{…}"
-        return {k: shape(v, depth + 1) for k, v in list(o.items())[:60]}
+        return {k: shape(v, depth + 1, width) for k, v in list(o.items())[:width]}
     if isinstance(o, list):
-        return [shape(o[0], depth + 1), f"×{len(o)}"] if o else []
+        return [shape(o[0], depth + 1, width), f"×{len(o)}"] if o else []
     if isinstance(o, str):
         fmt = value_format(o)
         return f"str({len(o)},{fmt})" if fmt else f"str({len(o)})"

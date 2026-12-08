@@ -12,7 +12,7 @@ from typing import Any
 
 from selection_protocol import EN
 
-from .generated_runner import DECRYPTOR, register, registered_path
+from .generated_runner import DECRYPTOR, register, registered_path, validate
 
 with contextlib.suppress(Exception):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -109,6 +109,20 @@ def _fix_limit_reason() -> str:
     return f"이 함수의 복호화기는 {limit}. 다시 내지 말고 마지막 실패 보고(failures)를 사용자에게 알린다."
 
 
+def _invalid(func_id, v: dict) -> dict[str, Any]:
+    return {"status": "generated_invalid", "selected_func": str(func_id),
+            "generated_issues": v["issues"], "allowed_imports": v["allowed_imports"],
+            "reason": ("decryptor_code failed the contract or safety checks. "
+                       "Fix the listed issues and send it again." if EN else
+                       "decryptor_code 가 계약(def decrypt(record, password))·안전 검증을 통과하지 "
+                       "못했다. issues 를 보고 고쳐 다시 넘긴다.")}
+
+
+def check_code(func_id, decryptor_code: str) -> dict[str, Any] | None:
+    v = validate(decryptor_code or "", DECRYPTOR)
+    return None if v["ok"] else _invalid(func_id, v)
+
+
 def register_code(path, func_id, decryptor_code: str) -> dict[str, Any]:
     code = decryptor_code or ""
     digest = hashlib.sha256(code.encode("utf-8")).hexdigest()
@@ -119,12 +133,7 @@ def register_code(path, func_id, decryptor_code: str) -> dict[str, Any]:
     k = prior.index(digest) + 1 if digest in prior else len(prior) + 1
     reg = register(code, _rev_name(path, func_id, k), DECRYPTOR)
     if not reg["ok"]:
-        return {"status": "generated_invalid", "selected_func": str(func_id),
-                "generated_issues": reg["issues"], "allowed_imports": reg["allowed_imports"],
-                "reason": ("decryptor_code failed the contract or safety checks. "
-                           "Fix the listed issues and send it again." if EN else
-                           "decryptor_code 가 계약(def decrypt(record, password))·안전 검증을 통과하지 "
-                           "못했다. issues 를 보고 고쳐 다시 넘긴다.")}
+        return _invalid(func_id, reg)
     if digest not in prior:
         os.makedirs(os.path.dirname(_REVISION_LEDGER), exist_ok=True)
         with open(_REVISION_LEDGER, "a", encoding="utf-8") as fh:

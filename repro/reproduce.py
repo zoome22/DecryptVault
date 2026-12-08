@@ -7,7 +7,7 @@
     python repro/reproduce.py --llm --decrypt rabby    # also decrypt the installed vault
 
 No decryptor is shipped; with --llm the model writes it through the MCP tools, as in the final run.
-Each run goes to out/repro/<run id>/. Plaintext is never written; only its fingerprint is compared.
+Each run goes to out/repro/<run id>/. Plaintext is never written; only the mnemonic fingerprint is compared.
 """
 from __future__ import annotations
 
@@ -154,8 +154,9 @@ it is accepted; that does not count as a fix. If a decryption fails, stop and do
 
 1. codify(llm_json="{pkg}", func_id="{fid}", selection_response=<the stage-1 answer, verbatim>, \
 wallet="{wallet}") returns code_prompt.
-2. Write def decrypt(record, password) as code_prompt says and register it with codify(llm_json="{pkg}", \
-func_id="{fid}", decryptor_code=<code>). Keep the reconstruction_prompt.
+2. Write def decrypt(record, password) as code_prompt says and send it with codify(llm_json="{pkg}", \
+func_id="{fid}", decryptor_code=<code>). Go through the review it returns, then register the final code with \
+reviewed=true. Keep the reconstruction_prompt.
 {decrypt}{last}. Fill result_skeleton from the last reconstruction_prompt so that every stage is present and \
 call export_verified_flow(result_json=<filled skeleton>, output_prefix="{prefix}") once.
 
@@ -166,16 +167,16 @@ llm_json="{pkg}", func_id="{fid}", password_file="{pw}", reveal_file=""). On a t
 On failure go to step 5 and report the failure.
 4. If the result has stage2_selection_prompt, answer it and send the full answer with \
 codify(llm_json="{pkg}", func_id=<its select>, selection_response=<answer>). Then call \
-codify(llm_json="{pkg}", func_id=<stage-2 id>) for the code_prompt, register the stage-2 decryptor with \
-codify(llm_json="{pkg}", func_id=<stage-2 id>, decryptor_code=<code>) and call run_decrypt as in step 3 with \
-the stage-2 id.
+codify(llm_json="{pkg}", func_id=<stage-2 id>) for the code_prompt, write the stage-2 decryptor and \
+register it as in step 2, then call run_decrypt as in step 3 with the stage-2 id.
 """
 
 
 def method(wallet: str, pkg: Path, fid: str, resp: str, out: Path, args) -> dict:
     mcp = out / "mcp.json"
+    env = {"DV_LANG": "en", **({"LOCALAPPDATA": str(Path(args.vault).resolve())} if args.vault else {})}
     mcp.write_text(json.dumps({"mcpServers": {"jelly": {
-        "command": sys.executable, "args": [str(ROOT / "jelly_mcp.py")], "env": {"DV_LANG": "en"}}}}),
+        "command": sys.executable, "args": [str(ROOT / "jelly_mcp.py")], "env": env}}}),
         encoding="utf-8")
     fmt = {"wallet": wallet, "pkg": str(pkg), "fid": fid, "pw": str(Path(args.password_file).resolve())}
     prompt = METHOD.format(**fmt, resp=resp, prefix=(out / wallet).as_posix(),
@@ -189,7 +190,7 @@ def method(wallet: str, pkg: Path, fid: str, resp: str, out: Path, args) -> dict
             "exported": any(r.get("status") == "ok" for r in tool_results(events, "export_verified_flow")),
             "stage2": next((r.get("func_id") for r in runs[1:]), None),
             "fingerprint": last.get("plaintext_sha256_12"),
-            "mnemonic": bool(last.get("mnemonic_found"))}
+            "mnemonic": last.get("mnemonic_sha256_12")}
 
 
 def check_llm(wallet: str, pkg: Path, out: Path, args) -> list[str]:
@@ -206,9 +207,11 @@ def check_llm(wallet: str, pkg: Path, out: Path, args) -> list[str]:
     if args.decrypt:
         if exp.get("stage2") and res["stage2"] != exp["stage2"]:
             errors.append(f"stage 2 {res['stage2']} != {exp['stage2']}")
-        if res["fingerprint"] != exp["fingerprint"]:
-            note = "" if res["mnemonic"] or not res["fingerprint"] else ", no mnemonic in plaintext"
-            errors.append(f"fingerprint {res['fingerprint']} != {exp['fingerprint']}{note}")
+        if res["mnemonic"] != exp["mnemonic_fingerprint"]:
+            got = res["mnemonic"] or ("no mnemonic in plaintext" if res["fingerprint"] else "decryption failed")
+            errors.append(f"mnemonic {got} != {exp['mnemonic_fingerprint']}")
+        elif res["fingerprint"] != exp["plaintext_fingerprint"]:
+            print(f"      {wallet}: same mnemonic, plaintext returned in another form", flush=True)
     return errors
 
 
@@ -219,8 +222,10 @@ def main() -> int:
     ap.add_argument("--llm", action="store_true", help="run the LLM steps with claude -p")
     ap.add_argument("--decrypt", action="store_true", help="with --llm, also decrypt the installed vault")
     ap.add_argument("--password-file", default=str(ROOT / "secrets" / "pw.txt"))
+    ap.add_argument("--vault", default=str(ROOT / "vault_transfer") if (ROOT / "vault_transfer").is_dir() else "",
+                    help="folder used as LOCALAPPDATA, holding Google/Chrome/User Data; default vault_transfer/")
     ap.add_argument("--model", default="claude-opus-5-5")
-    ap.add_argument("--budget", default="30", help="USD cap per claude -p call")
+    ap.add_argument("--budget", default="30", help="--max-budget-usd per claude -p call, in estimated API dollars")
     args = ap.parse_args()
     unknown = set(args.wallets) - set(EXPECTED)
     if unknown:

@@ -211,6 +211,27 @@ def trim_shape(shape: Any, text: str) -> Any | None:
     return walk(shape, "")
 
 
+def _dedupe(shape: Any) -> Any:
+    # A key read more than once from LevelDB shows up as key#2, key#3; keep each distinct shape once.
+    if not isinstance(shape, dict):
+        return shape
+    out: dict = {}
+    for k, v in shape.items():
+        base = str(k).split("#")[0]
+        if any(str(k2).split("#")[0] == base and v2 == v for k2, v2 in out.items()):
+            continue
+        out[k] = v
+    return out
+
+
+def _cap(shape: Any, width: int = 60) -> Any:
+    if isinstance(shape, dict):
+        return {k: _cap(v, width) for k, v in list(shape.items())[:width]}
+    if isinstance(shape, list):
+        return [_cap(v, width) for v in shape]
+    return shape
+
+
 def build_prompt(*, func_id: str, response: str, shape: Any | None = None,
                  pkg: dict[str, Any] | None = None, cand: dict[str, Any] | None = None,
                  cited: set[str] | None = None) -> str:
@@ -219,9 +240,11 @@ def build_prompt(*, func_id: str, response: str, shape: Any | None = None,
     if shape is None:
         shape_txt = _NO_SHAPE_TEXT
     else:
+        # Trim the full storage first; capping before trimming can drop the vault record.
         trimmed = trim_shape(shape, response)
         if trimmed is not None:
             shape, note = trimmed, _SHAPE_TRIM_NOTE
+        shape = _cap(_dedupe(shape))
         shape_txt = json.dumps(shape, ensure_ascii=False, indent=1)
         if FORMAT_TAG.search(shape_txt):
             note += FORMAT_NOTE

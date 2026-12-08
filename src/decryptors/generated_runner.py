@@ -10,6 +10,8 @@ import traceback
 from pathlib import Path
 from typing import Any, Iterable
 
+from selection_protocol import L as _L
+
 _BASE = Path(__file__).resolve().parents[2]
 _PROVIDED = {"cryptolib": "decryptors.cryptolib", "extractorlib": "wallet_access.extractorlib"}
 
@@ -39,12 +41,42 @@ class ContractError(ValueError):
     pass
 
 
+_SAFE_BUILTINS = (
+    "len range enumerate zip map filter sorted reversed min max sum abs all any "
+    "int float str bytes bytearray list tuple dict set frozenset bool bin hex ord chr "
+    "isinstance issubclass print repr format divmod pow round slice type next iter"
+).split()
+
+
+def _bound_names(tree: ast.AST) -> set[str]:
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            names.add(node.id)
+        elif isinstance(node, ast.arg):
+            names.add(node.arg)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update((a.asname or a.name).split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            names.add(node.name)
+    return names
+
+
+def _available(spec: dict) -> set[str]:
+    names = set(_SAFE_BUILTINS) | set(spec["inject"])
+    for modname in spec["inject"]:
+        names.update(getattr(importlib.import_module(_PROVIDED[modname]), "__all__", []))
+    return names
+
+
 def _check_ast(code: str, spec: dict) -> list[str]:
     issues: list[str] = []
     try:
         tree = ast.parse(code)
     except SyntaxError as e:
-        return [f"구문 오류: {e}"]
+        return [_L(f"구문 오류: {e}", f"syntax error: {e}")]
 
     func, arity, allowed = spec["func"], spec["arity"], spec["imports"]
     has_contract = False
@@ -52,24 +84,36 @@ def _check_ast(code: str, spec: dict) -> list[str]:
         if isinstance(node, ast.Import):
             for n in node.names:
                 if n.name.split(".")[0] not in allowed:
-                    issues.append(f"허용되지 않은 import: {n.name}")
+                    issues.append(_L(f"허용되지 않은 import: {n.name}", f"import not allowed: {n.name}"))
         elif isinstance(node, ast.ImportFrom):
             if (node.module or "").split(".")[0] not in allowed:
-                issues.append(f"허용되지 않은 from-import: {node.module}")
+                issues.append(_L(f"허용되지 않은 from-import: {node.module}", f"from-import not allowed: {node.module}"))
         elif isinstance(node, ast.Name) and node.id in _FORBIDDEN_NAMES:
-            issues.append(f"금지된 이름 사용: {node.id}")
+            issues.append(_L(f"금지된 이름 사용: {node.id}", f"forbidden name: {node.id}"))
+        elif isinstance(node, ast.ExceptHandler) and node.type is not None:
+            issues.append(_L("예외 클래스 이름 사용 불가: `except:` 만 쓴다",
+                             "exception class names are not available: use a bare `except:`"))
+        elif isinstance(node, ast.Raise) and node.exc is not None:
+            issues.append(_L("raise 대신 assert 를 쓴다", "use assert instead of raise"))
         elif isinstance(node, ast.Attribute) and node.attr.startswith("__") and node.attr.endswith("__"):
-            issues.append(f"dunder 속성 접근 금지: .{node.attr}")
+            issues.append(_L(f"dunder 속성 접근 금지: .{node.attr}", f"dunder attribute not allowed: .{node.attr}"))
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == func:
             a = node.args
             total = len(getattr(a, "posonlyargs", [])) + len(a.args)
             if total != arity:
-                issues.append(f"{func}() 는 인자 {arity}개여야 함(현재 {total})")
+                issues.append(_L(f"{func}() 는 인자 {arity}개여야 함(현재 {total})",
+                                 f"{func}() must take {arity} arguments, not {total}"))
             else:
                 has_contract = True
 
+    known = _bound_names(tree) | _available(spec)
+    for name in sorted({n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+                       - known - _FORBIDDEN_NAMES):
+        issues.append(_L(f"실행 환경에 없는 이름: {name}", f"name not available at run time: {name}"))
+
     if not has_contract and not any(f"{func}()" in m for m in issues):
-        issues.append(f"계약 함수 미정의: `{spec['signature']}` 가 필요하다")
+        issues.append(_L(f"계약 함수 미정의: `{spec['signature']}` 가 필요하다",
+                         f"missing `{spec['signature']}`"))
     return issues
 
 
@@ -79,7 +123,7 @@ def _restricted_import(allowed: Iterable[str]):
 
     def _imp(name, globals=None, locals=None, fromlist=(), level=0):
         if name.split(".")[0] not in allow:
-            raise ImportError(f"import 금지(allowlist 밖): {name}")
+            raise ImportError(_L(f"import 금지(allowlist 밖): {name}", f"import not allowed: {name}"))
         if name in _PROVIDED:
             return importlib.import_module(_PROVIDED[name])
         return real(name, globals, locals, fromlist, level)
@@ -87,12 +131,7 @@ def _restricted_import(allowed: Iterable[str]):
 
 
 def _safe_builtins(allowed_imports: Iterable[str]) -> dict[str, Any]:
-    names = (
-        "len range enumerate zip map filter sorted reversed min max sum abs all any "
-        "int float str bytes bytearray list tuple dict set frozenset bool bin hex ord chr "
-        "isinstance issubclass print repr format divmod pow round slice type next iter"
-    ).split()
-    ns = {k: getattr(builtins, k) for k in names if hasattr(builtins, k)}
+    ns = {k: getattr(builtins, k) for k in _SAFE_BUILTINS if hasattr(builtins, k)}
     ns["__import__"] = _restricted_import(allowed_imports)
     return ns
 
@@ -111,7 +150,8 @@ def validate(code: str, spec: dict) -> dict[str, Any]:
     issues = _check_ast(code or "", spec)
     return {"ok": not issues, "issues": issues, "signature": spec["signature"],
             "allowed_imports": sorted(spec["imports"]),
-            "primitives": f"{spec['inject'][0]} (전역 주입 + import 허용)"}
+            "primitives": _L(f"{spec['inject'][0]} (전역 주입 + import 허용)",
+                             f"{spec['inject'][0]}, injected as globals and importable")}
 
 
 def registered_path(name: str, spec: dict) -> str:
@@ -137,7 +177,8 @@ def load(code: str, spec: dict):
     exec(compile(code, f"<generated_{spec['func']}>", "exec"), ns)
     fn = ns.get(spec["func"])
     if not callable(fn):
-        raise ContractError(f"{spec['func']}() 를 찾을 수 없음(검증 통과했는데 비정상).")
+        raise ContractError(_L(f"{spec['func']}() 를 찾을 수 없음(검증 통과했는데 비정상).",
+                               f"{spec['func']}() not found after validation"))
     return fn
 
 

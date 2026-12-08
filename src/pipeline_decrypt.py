@@ -102,9 +102,9 @@ def check_installed() -> dict:
                        "installed = LevelDB was read from the extension's Local Extension Settings/IndexedDB.")}
 
 
-def storage_shape(target: str) -> dict:
+def storage_shape(target: str, width: int | None = 60) -> dict:
     st, err = _quiet(_wp.storage_record, target)
-    return _wp.shape(st) if st is not None else {"error": err}
+    return _wp.shape(st, width=width) if st is not None else {"error": err}
 
 
 def _make_attempt(target: str, decryptor_path: str, extractor_path: str = ""):
@@ -259,6 +259,7 @@ def _success_result(wallet: str, target: str, pt, label, tried: int, total: int,
         "terminal": mnem is not None,
         "mnemonic_found": mnem is not None,
         "plaintext_sha256_12": _h(pt),
+        "mnemonic_sha256_12": _h("\n".join(sorted(_vi.mnemonic_phrases(pt)))) if mnem else None,
         "candidates_total": total,
         "tried": tried,
         # Label only, so the password never reaches the LLM.

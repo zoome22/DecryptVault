@@ -104,7 +104,7 @@ def _codify(mcp, args, pkg: str, func: str, answer: str, decryptor_code: str) ->
     res = mcp.codify(pkg, func_id=func, selection_response=answer, model=args.model,
                      wallet=args.wallet or args.ext_id)
     if res.get("status") == "code_required" and decryptor_code:
-        res = mcp.codify(pkg, func_id=func, decryptor_code=decryptor_code)
+        res = mcp.codify(pkg, func_id=func, decryptor_code=decryptor_code, reviewed=True)
     status = res.get("status")
     if status == "code_required":
         path = _write(f"{args.tag}.code_prompt.txt", res["code_prompt"])

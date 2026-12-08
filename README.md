@@ -93,5 +93,5 @@ python repro/reproduce.py --jelly jelly_inputs.tar.xz --llm --decrypt  # + decry
 The Jelly inputs are not in the repo because they contain extension code; `jelly_inputs.tar.xz` is
 shared separately, or extract it to `jelly/` and drop `--jelly`. Results are checked against the
 final run of 2026-12-07. `--llm` drives `claude -p` with the MCP server the way that run did, so the
-model writes every decryptor itself; it needs the Claude Code CLI and costs API usage. `--decrypt`
-compares plaintext fingerprints only. Each run goes to `out/repro/<run id>/`.
+model writes every decryptor itself; it needs a signed-in Claude Code CLI and uses its usage. `--decrypt`
+compares mnemonic fingerprints only. Each run goes to `out/repro/<run id>/`.

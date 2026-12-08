@@ -43,7 +43,8 @@ _INSTRUCTIONS_KO = """브라우저 확장 지갑의 vault 복호화 로직을 Je
 1) extract_subgraph(jelly, src_dir) → 증거 패키지(llm_json)와 selection_prompt(v12). 지시문대로 함수 하나를 고르고
    흐름을 단계별 함수와 함께 분석한다. 분석은 여기서 끝낸다.
 2) codify(llm_json, func_id, selection_response=<1)의 응답 원문 전체>, wallet=<지갑 이름 또는 확장 ID>) → code_prompt(c3).
-   code_prompt 대로 decrypt 를 짜 codify(llm_json, func_id, decryptor_code=...) 로 등록한다(계약·안전 검증) → reconstruction_prompt.
+   code_prompt 대로 decrypt 를 짜 codify(llm_json, func_id, decryptor_code=...) 로 넘기면 점검 목록이 온다. 점검 뒤
+   codify(llm_json, func_id, decryptor_code=<최종 코드>, reviewed=true) 로 등록한다(계약·안전 검증) → reconstruction_prompt.
 3) reconstruction_prompt 대로 result_skeleton 을 채워 export_verified_flow(result_json) → JSON·HTML·PNG(최종 결과물).
    입력 경로·복호화기 경로는 export 가 패키지에서 채운다. 기본은 모두 만들고, 사용자가 빼 달라고 한 부분만 exclude 로 뺀다.
 4) run_decrypt(wallet, llm_json, func_id) → 등록된 복호화기로 설치 vault 를 복호화한다(비밀번호 후보는 secrets/pw.txt).
@@ -53,7 +54,7 @@ get_function_source(func_id, llm_json) 는 어느 단계에서든 소스 확인�
 _INSTRUCTIONS_EN = """Finds a wallet's vault decryption code in a Jelly call graph, writes a decryptor and renders the flow.
 For "analyze <wallet>", run steps 1 to 3 without asking the user. Then ask "Shall we decrypt the installed vault?" and run step 4 only if the user agrees.
 1. extract_subgraph(jelly, src_dir): answer selection_prompt by picking one function and analyzing its flow.
-2. codify(llm_json, func_id, selection_response=<full answer>, wallet=<name or extension ID>): write decrypt as code_prompt says, then register it with codify(llm_json, func_id, decryptor_code=...).
+2. codify(llm_json, func_id, selection_response=<full answer>, wallet=<name or extension ID>): write decrypt as code_prompt says and send it with codify(llm_json, func_id, decryptor_code=...). Go through the review it returns, then register the final code with reviewed=true.
 3. Fill result_skeleton as reconstruction_prompt says and call export_verified_flow(result_json). Use exclude only if the user asks.
 4. run_decrypt(wallet, llm_json, func_id): password candidates come from secrets/pw.txt. Report the result and do not export again. For an unknown extension pass ext_id, and extractor_code if needed.
 get_function_source(func_id, llm_json) reads source at any step. Never ask for passwords in chat."""
@@ -96,8 +97,10 @@ _KO_DESC = {
        흐름 규칙으로 고른 함수와 분석이 가리킨 함수)의 소스, 토대 연산의 호출 형태, record 구조
        (wallet — 지갑 이름 또는 확장 ID — 을 주면 그 확장의 설치 저장소 구조)가 들어간다.
     2) code_prompt 대로 짠 `def decrypt(record, password)` 를 codify(llm_json, func_id,
-       decryptor_code=...) 로 넘긴다. 계약·안전 검증을 통과하면 out/llm_output/decrypt_code/ 에
-       등록하고 reconstruction_prompt(결과물 재구성 지시문)를 돌려준다.
+       decryptor_code=...) 로 넘긴다. 계약·안전 검증을 통과하면 실행 전 점검 목록(review)을 돌려준다.
+       점검하고 고칠 것을 고친 뒤 codify(llm_json, func_id, decryptor_code=<최종 코드>, reviewed=true) 로
+       넘기면 out/llm_output/decrypt_code/ 에 등록하고 reconstruction_prompt 를 돌려준다. 점검 중
+       고친 것은 수정 횟수로 세지 않는다.
     2단계(vault indirection): run_decrypt 가 stage2_selection_prompt 를 돌려주면 그 답도 같은 방식으로
     codify(llm_json, func_id=<select>, selection_response=<답 전체>) 에 넘긴다. 2단계 선택으로 원장에
     기록되고, next_step 이 2단계 복호화기를 그 함수 id 로 등록하는 방법을 알려 준다.
@@ -106,7 +109,8 @@ _KO_DESC = {
 
     Returns:
         1) {status: "code_required", selected_func, stage_issues, code_prompt, next_step}
-        2) {status: "ok", selected_func, generated_path, reconstruction_prompt, next_step}
+        2) {status: "review_required", review, next_step}
+           reviewed=true: {status: "ok", selected_func, generated_path, reconstruction_prompt, next_step}
            또는 {status: "generated_invalid", generated_issues}
     """,
     "run_decrypt": """
@@ -358,21 +362,23 @@ _PASSWORD_GUIDE = _L(
 
 @mcp.tool(description=_desc("codify"))
 def codify(llm_json: str, func_id: str, selection_response: str = "", decryptor_code: str = "",
-           model: str = "", wallet: str = "") -> dict[str, Any]:
+           model: str = "", wallet: str = "", reviewed: bool = False) -> dict[str, Any]:
     """
     Write a decryptor for the selected function. Call it twice.
 
     1. codify(llm_json, func_id, selection_response, wallet) returns code_prompt.
        selection_response is the full, unedited answer to the selection prompt. Its select= must equal func_id.
        wallet is a wallet name or extension ID. With it, code_prompt shows the installed storage layout.
-    2. codify(llm_json, func_id, decryptor_code=...) checks and registers decrypt(record, password) and
-       returns reconstruction_prompt.
+    2. codify(llm_json, func_id, decryptor_code=...) checks decrypt(record, password) and returns a review.
+       Go through it, then codify(llm_json, func_id, decryptor_code=<final code>, reviewed=true) registers
+       the code and returns reconstruction_prompt. Changes made during the review are not fixes.
 
     For stage 2, send the answer to run_decrypt's stage2_selection_prompt as in step 1.
     If func_id is empty or not a candidate, only available_funcs is returned.
 
     Returns:
         {status: "code_required", code_prompt, next_step, ...}
+        {status: "review_required", review, next_step}
         {status: "ok", generated_path, reconstruction_prompt, next_step, ...}
         {status: "generated_invalid", generated_issues}
     """
@@ -402,7 +408,7 @@ def codify(llm_json: str, func_id: str, selection_response: str = "", decryptor_
     if not decryptor_code.strip():
         cited = {f for st in stages for f in st.get("functions", [])}
         prompt = C1.build_prompt(func_id=str(func_id), response=sel_rec["response"],
-                                 shape=PD.storage_shape(wallet) if wallet else None,
+                                 shape=PD.storage_shape(wallet, width=None) if wallet else None,
                                  pkg=pkg, cand=cand, cited=cited)
         return {"status": "code_required", "selected_func": str(func_id),
                 "stage_issues": sel_rec["parsed"].get("stage_issues") or [],
@@ -412,6 +418,12 @@ def codify(llm_json: str, func_id: str, selection_response: str = "", decryptor_
                                 "Write `def decrypt(record, password)` as code_prompt says and send it with "
                                 "codify(llm_json, func_id, decryptor_code=<code>).")}
 
+    if not reviewed:
+        return CF.check_code(func_id, decryptor_code) or {
+            "status": "review_required", "selected_func": str(func_id), "review": _REVIEW,
+            "next_step": _L("점검 뒤 codify(llm_json, func_id, decryptor_code=<최종 코드>, reviewed=true) 를 부르세요.",
+                            "After the review call codify(llm_json, func_id, decryptor_code=<final code>, "
+                            "reviewed=true).")}
     reg = CF.register_code(pkg_path, func_id, decryptor_code)
     if reg.get("status") != "ok":
         return reg
@@ -428,6 +440,21 @@ def codify(llm_json: str, func_id: str, selection_response: str = "", decryptor_
                             "its next_step through stage 2 if needed. Then fill result_skeleton as "
                             "reconstruction_prompt says and call export_verified_flow(result_json) once. If "
                             "decryption fails, do not resubmit.")}
+
+
+_REVIEW = _L(
+    "실행 전에 코드를 근거와 한 번 대조하고, 맞지 않는 곳을 고친다.\n"
+    "1. cryptolib 호출마다 인자를 [3]의 같은 이름 매개변수에 넘긴다. JS 소스의 인자 순서는 따르지 않는다.\n"
+    "2. record 에서 읽는 값마다 필드 경로와 인코딩(hex, base64, base58, UTF-8)이 [4]·[2]와 맞는다.\n"
+    "3. [1] 분석의 단계와 라운드가 순서대로 모두 있고, 더한 단계가 없다.\n"
+    "복호화 결과를 보기 전이므로 여기서 고친 것은 수정으로 세지 않는다.",
+    "Before running, check the code once against the evidence and fix anything that does not match.\n"
+    "1. Every cryptolib call passes each argument to the parameter of that name in [3], whatever order "
+    "the JS source uses.\n"
+    "2. Every value read from record uses the field path and encoding, such as hex, base64, base58 or UTF-8, "
+    "that [4] and [2] show.\n"
+    "3. Every stage and round of the [1] analysis is there, in order, and nothing is added.\n"
+    "No decryption result has been seen yet, so changes made here are not fixes.")
 
 
 _TELL_SUCCESS = _L(

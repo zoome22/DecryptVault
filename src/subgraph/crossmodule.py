@@ -1,4 +1,4 @@
-"""Recover call edges that go through a bundler (webpack-style) module registry, from source syntax."""
+"""Call edges through a webpack-style module registry, recovered from source syntax."""
 
 import bisect
 import re
@@ -15,26 +15,24 @@ from .sources import (
     parse_func_location,
 )
 
-# Cross-module calls. Jelly can't follow calls through the bundle's module registry (require by
-# numeric or path ID), so we read webpack-style output per module scope and add those edges.
-# The short names for module, exports and require come from the module head's parameters.
+# Jelly can't follow require(KEY) through a bundle's module registry, so cross-module edges are
+# read from webpack-style source per module scope. Short names for module, exports and require
+# come from the module head's parameters.
 #
 #   module head  KEY:(m,e,r)=>{ | KEY:((m,e,r)=>{ | KEY:function(m,e,r){ | KEY:m=>{ | KEY(m,e,r){
-#                Scope is the Jelly range of the module function after the head. Code outside
-#                any module is one scope per file.
-#   exports      r.d(e,{name:()=>local}) | r.d(e,"name",function(){return local})       (ESM)
-#                m.exports={name:local} | e.name=local | e.name=function(){…}
-#                Object.defineProperty(e,"name",{…get:function(){return local}})    (CommonJS)
-#                A value of alias.name is followed into that module (re-export).
-#   imports      alias=r(KEY) | w=r.n(alias) (w() is the module)
+#                Scope is the module function's Jelly range. Code outside modules is one scope per file.
+#   exports      ESM: r.d(e,{name:()=>local}) | r.d(e,"name",function(){return local})
+#                CJS: m.exports={name:local} | e.name=local | e.name=function(){…}
+#                     Object.defineProperty(e,"name",{…get:function(){return local}})
+#                An alias.name value is a re-export and is followed into that module.
+#   imports      alias=r(KEY) | w=r.n(alias), where w() is the module
 #                Outside modules, require is __webpack_require__ or a name with .d/.n/.o/.r helpers.
-#   calls        alias.name(…) | (0,alias.name)(…) | w().name(…)
-#                g().name(…)  (g is a no-arg function returning the module)
-#                v=new alias.Cls … v.method(…)  (inside the function that created v)  -> webpack_instance_method
+#   calls        alias.name(…) | (0,alias.name)(…) | w().name(…) | g().name(…), g returning the module
+#                v=new alias.Cls … v.method(…) in the same function -> webpack_instance_method
 #
-# In megaline bundles the same short name means different things in different modules, so aliases
-# and calls are resolved only within their own scope (inner modules excluded). If a KEY has several
-# definitions and we can't pick one, no edge.
+# In megaline bundles a short name means different things per module, so aliases and calls resolve
+# only within their own scope, inner modules excluded. A KEY with several definitions we can't
+# choose between gives no edge.
 
 _JS_ID = r'[A-Za-z_$][\w$]*'
 _MOD_KEY = r'\d{2,7}|"[^"\\\n]{0,200}[./][^"\\\n]{0,200}"'
@@ -45,7 +43,7 @@ _MOD_HEAD_RE = re.compile(
     r'|\(\s*(?P<pc>(?:' + _JS_ID + r'\s*,\s*){0,3}' + _JS_ID + r')?\s*\)\s*\{'
     r')'
 )
-# export value: a local name, or another module's export (alias.name)
+# Export value: a local name or alias.name.
 _EXPORT_VALUE = r'(' + _JS_ID + r')(?:\.(' + _JS_ID + r'))?'
 _ESM_PAIR_RE = re.compile(
     r'(?:(' + _JS_ID + r')|"([^"]+)")\s*:\s*(?:\(\)\s*=>\s*' + _EXPORT_VALUE
@@ -64,7 +62,7 @@ def _norm_mod_key(raw):
 
 
 def _subtract_spans(lo, hi, holes):
-    """[lo,hi) minus holes (sorted (s,e) pairs), as a list of spans."""
+    """[lo,hi) minus sorted (s,e) holes, as a list of spans."""
     segs, cur = [], lo
     for s, e in holes:
         if e <= cur or s >= hi:
@@ -78,7 +76,7 @@ def _subtract_spans(lo, hi, holes):
 
 
 def _finditer(pattern, text, segs, need=None):
-    """finditer over each span. Spans that don't contain `need` (a literal every match includes) are skipped."""
+    """finditer over each span, skipping spans without `need`, a literal every match contains."""
     rx = pattern if hasattr(pattern, "finditer") else _compile_cached(pattern)
     for s, e in segs:
         if need is not None and text.find(need, s, e) < 0:
@@ -98,7 +96,7 @@ def _alt_of(names):
 
 
 def _carve_inner_modules(mods):
-    """Sort modules by start and cut inner modules out of their parent's segs."""
+    """Sort modules by start and cut inner modules out of each parent's segs."""
     mods.sort(key=lambda d: (d["s"], -d["e"]))
     for i, d in enumerate(mods):
         holes, j = [], i + 1
@@ -109,8 +107,8 @@ def _carve_inner_modules(mods):
 
 
 def _outside_scope(fidx, text, mods):
-    """Scope for code outside any module. Require names are __webpack_require__ plus any name
-    with at least three of the .d/.n/.o/.r helpers."""
+    """Scope for code outside modules. Require is __webpack_require__ or any name with at least
+    three of the .d/.n/.o/.r helpers."""
     top = []
     for d in mods:
         if not top or d["s"] >= top[-1][1]:
@@ -149,8 +147,7 @@ class _CrossModuleResolver:
 
 
     def _module_function_span(self, fidx, m):
-        """Span of the outermost function starting inside the head (KEY up to the body '{'),
-        i.e. the module function."""
+        """Span of the module function: the outermost function starting between KEY and the body '{'."""
         best = None
         idx = self.fn_index.get(fidx)
         if idx:
@@ -250,8 +247,8 @@ class _CrossModuleResolver:
         raw = {}
         if sc["key"] is not None and reqs and E:
             self._esm_exports(text, segs, reqs[0], E, raw)
-        # ESM modules (with an r.d table) don't use CommonJS exports. Skip them so an inner
-        # function reusing the short name (t.x=…) isn't read as an export.
+        # A module with an r.d table is ESM. Skipping CommonJS forms there keeps an inner t.x=…
+        # that reuses the short name from reading as an export.
         is_esm = bool(raw)
         if sc["key"] is not None and M and not is_esm:
             self._cjs_object_exports(sc, text, segs, M, raw)
@@ -298,7 +295,7 @@ class _CrossModuleResolver:
 
 
     def resolve_local(self, mod, name):
-        """Resolve name to (fid, is_class) from a declaration inside the module scope."""
+        """(fid, is_class) of name's declaration in the module scope."""
         text = self.texts[mod["fidx"]][0]
         n = re.escape(name)
         for pat, kind in (
@@ -314,7 +311,7 @@ class _CrossModuleResolver:
         return None, False
 
     def all_identical(self, defs):
-        """True if all defs have identical bodies (bundles that re-ship a shared chunk per entry point)."""
+        """True if all defs have identical bodies, as when a bundle re-ships a shared chunk per entry point."""
         k = tuple(id(d) for d in defs)
         if k not in self._identical:
             first = self.texts[defs[0]["fidx"]][0][defs[0]["s"]:defs[0]["e"]]
@@ -322,8 +319,8 @@ class _CrossModuleResolver:
         return self._identical[k]
 
     def pick(self, key, fidx, at=None):
-        """Pick one definition of KEY. Narrow to the same file, then the same line (a chunk in a
-        megaline bundle). If several remain, use the first only when they are all identical copies."""
+        """One definition of KEY, narrowed to the same file, then the same line, which is one chunk
+        in a megaline bundle. If several remain, the first only when all are identical."""
         defs = self.by_key.get(key) or []
         cands = [d for d in defs if d["fidx"] == fidx] or defs
         if len(cands) > 1 and at is not None:

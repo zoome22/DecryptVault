@@ -1,4 +1,4 @@
-"""Flow reconstruction prompt (r4). Has the LLM move the selection and analysis response into the
+"""Flow reconstruction prompt r4. The LLM moves the selection and analysis response into the
 result_json skeleton for export_verified_flow.
 
 No new evidence is given. Values the tool fills in, such as paths, are left out of the skeleton.
@@ -113,7 +113,7 @@ def skeleton(*, func_id: str, llm_json: str, stages: list[dict[str, Any]] | None
 
 
 def stages_draft(parsed: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """selection_log.parse_stages output → stage drafts (slot, kind, functions). Drops 'none' stages."""
+    """selection_log.parse_stages output → stage drafts with slot, kind and functions. Drops 'none' stages."""
     return [{"slot": f"{st.get('slot')}" + (f"-{st.get('round')}" if st.get("round", 1) > 1 else ""),
              "kind": st.get("kind"), "functions": list(st.get("functions") or []),
              "title": "", "title_ko": "", "subtitle": "", "evidence": ""}

@@ -22,7 +22,7 @@ def records_blob(records: Iterable) -> str:
 
 
 def iter_records(records: Iterable) -> Iterator[tuple[str, str]]:
-    """Yield (key, value) as latin-1 strings. Skips deletions (value None)."""
+    """Yield (key, value) as latin-1 strings. Skips deletions, whose value is None."""
     for k, v in records:
         if v is None:
             continue

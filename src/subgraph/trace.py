@@ -21,9 +21,9 @@ _IDENT_RE = re.compile(r'[A-Za-z_$][\w$]*')
 
 
 def get_callsite_snippet(callsite_loc, sources):
-    """Return (source around the call site, its start column).
+    """(snippet, start column) around the call site.
 
-    For bundles, the slice includes 200 columns before the call for argument context.
+    On bundles the snippet starts 200 columns before the call, for argument context.
     """
     loc = parse_func_location(callsite_loc)
     if not loc:
@@ -97,7 +97,7 @@ def extract_call_args(snippet, call_col_abs, snippet_col_start):
 def trace_value(var_name, source, depth=5, decl_search=None):
     """Follow var_name's assignments in source until a literal turns up. Returns "?" if none.
 
-    If decl_search(pattern, name) is given, it replaces re.search for the first (declaration) pattern.
+    decl_search(pattern, name), if given, replaces re.search for the declaration pattern.
     """
     if not var_name or depth <= 0:
         return "?"
@@ -145,11 +145,11 @@ def _normalize_literal(value):
 
 
 # Provenance of a call argument value:
-#   literal      : the argument is itself a literal
-#   local        : local declaration in the caller (trace_value)
-#   interproc    : caller's formal param, traced back to the argument at its call sites
-#   scope-const  : constant declared exactly once in an enclosing lexical scope
-#   module-const : constant defined exactly once in the same file
+#   literal      : the argument is a literal
+#   local        : local declaration in the caller, via trace_value
+#   interproc    : caller's formal param, traced to the argument at its call sites
+#   scope-const  : declared once in an enclosing lexical scope
+#   module-const : defined once in the same file
 #   ?            : unresolved
 
 def _clean_lit(v):
@@ -179,7 +179,7 @@ def _split_commas_top(s):
 
 
 def _extract_formal_params(source):
-    """Formal param names in order. None for positions without a plain name (e.g. destructuring)."""
+    """Formal param names in order, None where there is no plain name, as with destructuring."""
     if not source:
         return []
     s = source.lstrip()
@@ -201,14 +201,14 @@ def _extract_formal_params(source):
     return params
 
 
-# Declaration position index. Running the decl pattern over a multi-MB file for every name is too slow,
-# so once per file we collect start positions of 'const|let|var NAME' per identifier and only match there.
-# The decl pattern requires \s*= after NAME, so the candidates cover every real match.
+# Declaration position index. Running the decl pattern over a multi-MB file per name is too slow, so
+# each file's 'const|let|var NAME' starts are indexed once and matched only there. The decl pattern
+# requires \s*= after NAME, so these candidates cover every real match.
 _DECL_HEAD_RE = re.compile(r'(?=(?:const|let|var)\s+([\w$]+))')
 _DECL_NAME_RE = re.compile(r'[\w$]+')
 
-# Second and later declarators in a comma list (`const a=n(1),i="jwk",s="AES-GCM"`).
-# Minified bundles pack constants into one statement. Only simple, non-nested initializers are skipped over.
+# Later declarators in a comma list like `const a=n(1),i="jwk",s="AES-GCM"`, since minified bundles
+# pack constants into one statement. Only simple, non-nested initializers are skipped over.
 _DECL_INIT = (r'(?:[\w$.]+\([^()]{0,40}\)|-?[0-9][\w.+-]*|"[^"\n]{0,80}"'
               r"|'[^'\n]{0,80}'|[\w$.]+)")
 _DECL_ITEM = r'[\w$]+\s*=\s*' + _DECL_INIT
@@ -391,9 +391,9 @@ def _scope_const_anc_result(name, anc, functions, sources, jelly, range_index, c
 
 
 def _scope_const(name, func_id, jelly, sources, range_index, cache, max_levels=8):
-    """Resolve free variable name to a literal declared in the nearest enclosing scope that declares it.
+    """Literal value of free variable name from the nearest enclosing scope that declares it.
 
-    None if that scope has more than one value for it.
+    None if that scope declares more than one value.
     """
     if not name:
         return None
@@ -421,7 +421,7 @@ def _scope_const(name, func_id, jelly, sources, range_index, cache, max_levels=8
 
 
 def _make_decl_search(func_id, src, jelly, sources, cache):
-    """Build a decl_search for trace_value that uses the decl index over src (func_id's source)."""
+    """decl_search for trace_value that uses the decl index over src, func_id's source."""
     loc_str = jelly.get("functions", {}).get(str(func_id))
 
     def search(pat, name):
@@ -439,7 +439,7 @@ def _make_decl_search(func_id, src, jelly, sources, cache):
 
 def trace_value_interproc(name, func_id, jelly, sources, call_site_map,
                           node_map, cache, depth=6, visited=None):
-    """Resolve name's value. Returns (value, provenance).
+    """(value, provenance) of name.
 
     Order: local declaration, formal param traced to call sites, scope constant, file constant.
     """

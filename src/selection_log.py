@@ -1,5 +1,5 @@
-"""Ledger of selection prompts (out/log/selection_prompts/<sha12>.txt) and raw LLM responses
-(selection_responses.jsonl).
+"""Ledger of selection prompts, saved as out/log/selection_prompts/<sha12>.txt, and raw LLM responses
+in selection_responses.jsonl.
 
 Responses are stored verbatim; values read from them go in parsed.
 """
@@ -72,10 +72,10 @@ def parse(response: str) -> dict[str, str | None]:
     return found
 
 
-# Analysis line: starts with a stage symbol (rounds as ②-2) and ends with {func a, b}.
+# Analysis line: starts with a stage symbol and ends with {func a, b}. Rounds are written ②-2.
 _STAGE = re.compile(r"^\s*([①②③④⑤⑥⑦⑧])(?:\s*-\s*(\d+))?\s*[^\n]*$", re.M)
 _FUNCS = re.compile(r"\{\s*func\s*([^}]*)\}", re.I)
-# ①~④ are stage 1 (outer vault), ⑤~⑧ stage 2 (inner record). Same role order.
+# ①~④ are stage 1, the outer vault; ⑤~⑧ are stage 2, the inner record. Same role order.
 SLOT_KIND = {"①": "storage", "②": "kdf", "③": "decrypt", "④": "verify",
              "⑤": "storage", "⑥": "kdf", "⑦": "decrypt", "⑧": "verify"}
 
@@ -106,7 +106,7 @@ def parse_stages(response: str, known_ids: set | None = None) -> dict[str, Any]:
         issues += [f"function id not in package: {f}" if EN else f"패키지에 없는 함수 id: {f}"
                    for st in stages for f in st["functions"] if f not in known_ids]
     if not stages:
-        issues.append("analysis stage lines (①–④) not found" if EN else "분석 단계 줄(①~④)을 찾지 못함")
+        issues.append("no analysis stage lines ① to ④ found" if EN else "분석 단계 줄(①~④)을 찾지 못함")
     sel = parse(response)["select"]
     if sel and stages and not any(sel in st["functions"] for st in stages):
         issues.append(f"select={sel} is not in any stage's {{func}}" if EN

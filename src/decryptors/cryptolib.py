@@ -1,4 +1,4 @@
-"""Thin wrappers over the crypto primitives (KDF, cipher, encoding, MAC) that generated decryptors use.
+"""Thin wrappers over the KDF, cipher, encoding and MAC primitives that generated decryptors use.
 
 This is the only outside module generated_runner injects, so generated code can't use anything not here.
 """
@@ -50,7 +50,7 @@ def to_utf8(b: Bytesish) -> str:
 
 def pbkdf2(password: Bytesish, salt: Bytesish, iterations: int,
            dklen: int = 32, hash: str = "sha256") -> bytes:
-    """PBKDF2-HMAC. hash is a hashlib name ('sha256', 'sha512', ...)."""
+    """PBKDF2-HMAC. hash is a hashlib name such as 'sha256'."""
     return hashlib.pbkdf2_hmac(hash, as_bytes(password), as_bytes(salt),
                                int(iterations), int(dklen))
 
@@ -107,7 +107,7 @@ def chacha20poly1305_decrypt(key: bytes, nonce: bytes, data: bytes,
 
 
 def secretbox_open(key: bytes, nonce: bytes, ciphertext: bytes) -> bytes:
-    """NaCl secretbox (XSalsa20-Poly1305). 24-byte nonce."""
+    """NaCl secretbox, XSalsa20-Poly1305. 24-byte nonce."""
     import nacl.secret
     return nacl.secret.SecretBox(key).decrypt(ciphertext, nonce)
 

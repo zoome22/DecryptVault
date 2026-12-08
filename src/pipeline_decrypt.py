@@ -72,7 +72,7 @@ def _render_plaintext(pt) -> str:
         text = str(obj)
     if not phrases:
         return text
-    head = [_L("# 니모닉 (복호화된 복구 구문)", "# Mnemonic (decrypted recovery phrase)")]
+    head = [_L("# 니모닉 (복호화된 복구 구문)", "# Mnemonic")]
     head += [f"[{i}] {ph}" for i, ph in enumerate(phrases, 1)]
     head.append(_L("\n# ── 원본 평문 ──", "\n# ── Original plaintext ──"))
     return "\n".join(head) + "\n" + text
@@ -160,7 +160,7 @@ def _make_attempt(target: str, decryptor_path: str, extractor_path: str = ""):
 
 
 _SUCCESS_NOTE = _L("LLM 생성 복호화기 (선택된 흐름 → 토대 조립, 검증·축소 네임스페이스 실행)",
-                   "LLM-generated decryptor (selected flow → primitive assembly, run in a verified reduced namespace)")
+                   "Decrypted with the LLM-written decryptor.")
 _MAX_FAILURE_KINDS = 5
 
 
@@ -176,8 +176,8 @@ _LABEL_RE = re.compile(r"^\s*(\d+)\s*[.)\]:]\s+(.*\S)\s*$")
 def _candidates(password, passwords, password_file) -> list:
     """(password, label) pairs; on duplicates the first wins.
 
-    Passwords are never returned, so the label (N from a numbered line, or the line number) is how
-    the user finds the one that matched.
+    Passwords are never returned, so the label is how the user finds the one that matched:
+    N from a numbered line, else the line number.
     """
     out: list = []
     seen: set[str] = set()
@@ -223,8 +223,7 @@ def _precheck(wallet: str, ext_id: str) -> dict | None:
             "installed": False,
             "success": False,
             "note": _L("이 PC 의 Chrome 프로필에서 해당 확장 vault 를 찾지 못함 (미설치이거나 다른 프로필/브라우저).",
-                       "The extension's vault was not found in this PC's Chrome profile "
-                       "(not installed, or a different profile/browser)."),
+                       "The extension's vault was not found in this PC's Chrome profiles."),
         }
     return None
 
@@ -266,14 +265,12 @@ def _success_note(mnem, indirection) -> str:
     if mnem is not None:
         n = _L(f"BIP39 니모닉 {mnem['words']}단어 확인({mnem['how']}).",
                f"BIP39 mnemonic confirmed: {mnem['words']} words ({mnem['how']}).")
-        return f"{_SUCCESS_NOTE} — {n}"
+        return f"{_SUCCESS_NOTE} {n}"
     if indirection is not None:
         return _L("인덱스/포인터가 복호화됨(니모닉 아님) — 가리키는 레코드를 한 단계 더 복호화해야 한다.",
-                  "An index/pointer was decrypted (not a mnemonic) — the referenced record must be "
-                  "decrypted one more step.")
+                  "The plaintext is a pointer to another record, which needs one more decryption.")
     return _L("복호화는 됐으나 BIP39 니모닉을 찾지 못함 — 이 값을 열어 확인해도 될지 사용자에게 물어야 한다.",
-              "Decryption succeeded but no BIP39 mnemonic was found — ask the user whether this value "
-              "may be opened and checked.")
+              "Decrypted, but no BIP39 mnemonic was found. Ask the user before opening the value.")
 
 
 def _success_result(wallet: str, target: str, pt, label, tried: int, total: int,
@@ -305,7 +302,7 @@ def _success_result(wallet: str, target: str, pt, label, tried: int, total: int,
                 "No BIP39 mnemonic was found in the decrypted plaintext. May I open this value? "
                 "Or shall I open it and tell you what it is?"),
             "plaintext_path": revealed_to or _L("(저장 안 됨: reveal 경로 지정 필요)",
-                                                 "(not saved: specify a reveal path)"),
+                                                 "not saved; set a reveal path"),
         }
     if revealed_to:
         out["revealed_to"] = revealed_to
@@ -328,9 +325,8 @@ def _no_match_result(wallet: str, tried: int, total: int, failures: list) -> dic
                  else _L(f"후보 {tried}개 모두 불일치.", f"All {tried} candidates mismatched.")),
         "hint": _L("모든 후보가 같은 줄의 복호화·인증 단계(예: InvalidTag)에서 실패하면 비밀번호 불일치이거나 "
                    "그 앞 단계(KDF·키 길이·인코딩)가 틀린 것이다. 다른 단계·예외(TypeError, KeyError 등)면 코드 오류다.",
-                   "If all candidates fail at the same decryption/authentication line (e.g., InvalidTag), it's a "
-                   "password mismatch or a wrong earlier step (KDF, key length, encoding). A different "
-                   "step/exception (TypeError, KeyError, etc.) is a code error."),
+                   "If every candidate fails on the same decrypt or auth line, such as InvalidTag, the password "
+                   "or an earlier step like the KDF is wrong. Any other failure is a code error."),
     }
 
 
@@ -351,7 +347,7 @@ def run(wallet: str, password: str = "", passwords=None, password_file: str = ""
             "installed": True,
             "success": False,
             "note": _L("설치는 확인됨. 복호화를 실행하려면 비밀번호(또는 비밀번호 리스트)가 필요함.",
-                       "Installation confirmed. A password (or password list) is required to run decryption."),
+                       "Installed. Decryption needs a password or password list."),
         }
 
     from decryptors.generated_runner import failure_summary
@@ -379,17 +375,17 @@ if __name__ == "__main__":
     # No args: only check what is installed. --print shows plaintext on screen; manual runs only.
     import argparse
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    ap = argparse.ArgumentParser(description="Decrypt an installed wallet vault (plaintext goes to a file or this terminal only)")
+    ap = argparse.ArgumentParser(description="Decrypt an installed wallet vault")
     ap.add_argument("wallet", nargs="?", help="metamask|rabby|coinbase|phantom|trust")
     ap.add_argument("password", nargs="?", default="", help="a single password")
     ap.add_argument("--file", "-f", dest="password_file", default="", help="password candidates, one per line")
     ap.add_argument("--reveal", dest="reveal_file", default=os.path.join(_ROOT, "secrets", "output.txt"),
-                    help="plaintext output (default secrets/output.txt, written as output.<wallet>.txt)")
+                    help="plaintext output, written as output.<wallet>.txt")
     ap.add_argument("--no-reveal", dest="no_reveal", action="store_true",
                     help="do not write the plaintext")
     ap.add_argument("--print", dest="print_plain", action="store_true", help="print the plaintext in this terminal")
     ap.add_argument("--decryptor-file", dest="decryptor_file", default="",
-                    help="generated decryptor .py registered by codify (its generated_path); required")
+                    help="decryptor .py registered by codify; required")
     ap.add_argument("--extractor-file", dest="extractor_file", default="",
                     help="generated extractor .py written with extractorlib")
     ap.add_argument("--ext-id", dest="ext_id", default="",

@@ -150,7 +150,7 @@ def build_llm_payload(target_funcs, graph_data):
         sites = full.get("call_sites")
         if sites:
             compact_call_sites[f"{caller}->{callee}"] = sites
-    # Drop fields derivable from others (missing_roles, paths, edges, ...)
+    # Drop derivable fields such as missing_roles, paths and edges
     decrypt_candidates = [{
         "rank": candidate.get("rank"),
         "decrypt_function_id": candidate.get("decrypt_function_id"),

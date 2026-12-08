@@ -45,7 +45,7 @@ def load_sources(src_dir, file_list):
 
 
 def load_inputs(jelly_path, src_dir):
-    """Progress output goes to stderr so it stays off the caller's stdout (MCP stdio)."""
+    """(jelly, sources). Progress goes to stderr so it stays off the MCP stdio channel."""
     with contextlib.redirect_stdout(sys.stderr):
         data = load_jelly(str(jelly_path))
         return data, load_sources(str(src_dir or "."), data.get("files", []))
@@ -146,7 +146,7 @@ def _compile_cached(pattern):
 def _file_texts(sources, trailing_row):
     """{fidx: (text, line start offsets)}.
 
-    trailing_row adds the start of the row after the last newline, since Jelly sometimes ends a function there.
+    trailing_row adds a start for the row after the last newline, where Jelly sometimes ends a function.
     """
     return {fidx: ("\n".join(src["lines"]), _line_starts(src["lines"], trailing_row))
             for fidx, src in sources.items()}
@@ -279,7 +279,7 @@ def _find_enclosing_function(call_loc, jelly, range_index=None):
 # Minified one-letter names aren't unique per file, but rebuilding the scope chain from Jelly's
 # function ranges lets us resolve them to the nearest scope's declaration.
 def _containing_functions(target_loc_str, range_index, exclude_fid=None, cap=12):
-    """Function ids containing target_loc_str, innermost first (lexical scope chain order)."""
+    """Ids of functions containing target_loc_str, innermost first, which is lexical scope chain order."""
     call = parse_func_location(target_loc_str)
     if not call:
         return []
@@ -320,9 +320,9 @@ def _containing_functions(target_loc_str, range_index, exclude_fid=None, cap=12)
 
 
 def _span_offset_to_loc(aloc, span_text, offset, nl_positions=None):
-    """Map an offset in a function span to a zero-length file loc_str (_extract_func_span layout, 1-based cols).
+    """Offset in a function span laid out by _extract_func_span to a zero-length loc_str, 1-based cols.
 
-    Pass nl_positions (newline offsets in span_text) to bisect instead of counting on huge spans.
+    nl_positions, the newline offsets in span_text, lets huge spans bisect instead of count.
     """
     if nl_positions is None:
         before = span_text[:offset]
@@ -355,7 +355,7 @@ def _function_start_index(jelly):
     return out
 
 
-_FUNC_START_TOL = 7   # allowed gap between declaration and Jelly's function start column ("async " etc.)
+_FUNC_START_TOL = 7   # allowed gap between a declaration and Jelly's start column, e.g. "async "
 
 
 def _position_helpers(texts, jelly, range_index, fn_index):

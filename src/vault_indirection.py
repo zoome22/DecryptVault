@@ -37,7 +37,7 @@ def _tokens_are_mnemonic(tokens) -> bool:
 
 
 def _words_of(s: str) -> list[str] | None:
-    """Normalized word list if s is a BIP39 phrase (any separator, numbering or case), else None."""
+    """Normalized word list if s is a BIP39 phrase in any separator, numbering or case, else None."""
     words = [t.lower() for t in _split_tokens(s) if not _NUMBERING.fullmatch(t)]
     return words if _tokens_are_mnemonic(words) else None
 
@@ -76,7 +76,7 @@ def _mnemonic_from_bytes(b: bytes) -> int | None:
 
 
 def as_object(pt: Any) -> Any:
-    """Normalize decryptor output: bytes → str (int list if not UTF-8), JSON string → parsed."""
+    """Normalize decryptor output: bytes → str, or int list if not UTF-8; JSON string → parsed."""
     if isinstance(pt, (bytes, bytearray)):
         try:
             pt = bytes(pt).decode("utf-8", "strict")

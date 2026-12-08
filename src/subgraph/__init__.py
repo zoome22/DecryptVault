@@ -12,10 +12,10 @@ Modules
   edges       name-preserving wrappers, callbacks, DI edges, call site map
   flow        flow summary per decrypt candidate
   output      graph JSON, HTML, LLM evidence package
-  cli         command line (python -m subgraph)
+  cli         command line, python -m subgraph
 
-To experiment with the rules, change the globals in subgraph.flow (_VAULT_SOURCE_PATS,
-CIPHER_CATALOG_MIN_MODES). The names re-exported here are copies; changing them has no effect.
+To experiment with the rules, change globals such as _VAULT_SOURCE_PATS and
+CIPHER_CATALOG_MIN_MODES in subgraph.flow. The names re-exported here are copies; changing them has no effect.
 """
 
 from .cli import main, print_report

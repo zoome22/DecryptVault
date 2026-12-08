@@ -1,4 +1,4 @@
-"""Read Chrome extension storage (storage.local, IndexedDB) as {storage key: value}.
+"""Read Chrome extension storage.local and IndexedDB as {storage key: value}.
 
 Picking the vault record out of it is the generated decryptor's job."""
 
@@ -168,7 +168,7 @@ def storage_record(wallet_or_id, user_data=None):
             if not found:
                 continue
             val = found[0] if len(found) == 1 else found
-        if key in out:                               # another version of the same key (LevelDB log vs table)
+        if key in out:                               # same key in both the LevelDB log and a table
             if val in [x for k2, x in out.items() if k2 == key or k2.startswith(key + "#")]:
                 continue
             n = 2
@@ -218,7 +218,7 @@ def value_format(s):
             fmts.append("base64url")
     elif not fmts and _B64_NOPAD_RE.fullmatch(s) and len(s) % 4 != 1:
         # Almost any alphanumeric string is valid unpadded base64, so only list it when nothing above
-        # matched (e.g. it has + or /, or 0, O, I, l from outside the base58 alphabet).
+        # matched, e.g. it has + or /, or 0, O, I, l, which base58 lacks.
         fmts.append("base64-nopad")
     if fmts and _LETTERS_RE.fullmatch(s):
         fmts.append("text")

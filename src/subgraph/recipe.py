@@ -1,4 +1,4 @@
-"""Pull crypto recipe pieces (KDF params, cipher, vault fields) from node sources and follow key chains."""
+"""Crypto recipe pieces from node sources: KDF params, cipher, vault fields. Also follows key chains."""
 
 import re
 
@@ -54,7 +54,7 @@ _POW_EXPR_RE = re.compile(r'(\d+)\s*(\*\*|<<)\s*(\d+)')
 
 
 def _eval_pow_expr(v):
-    """Evaluate an integer power expression like '2 ** 12' or '1 << 14'; anything else is returned as is."""
+    """Evaluate an integer power like '2 ** 12' or '1 << 14'. Other values pass through."""
     m = _POW_EXPR_RE.fullmatch(v.strip()) if isinstance(v, str) else None
     if not m:
         return v
@@ -76,8 +76,8 @@ def extract_params_from_source(source):
     return result
 
 
-# "runtime" provenance: crypto params read as object properties (es.n, y.crypto.ciphertext).
-# hash is left out since it collides with .hash() calls.
+# "runtime" provenance: crypto params read as properties, like es.n or y.crypto.ciphertext.
+# hash is left out; it collides with .hash() calls.
 _PARAM_VOCAB = (
     "iterations", "iter", "rounds", "salt", "dklen", "keylen", "keylength",
     "n", "r", "p", "c", "iv", "nonce", "mac", "tag", "ciphertext",
@@ -103,7 +103,7 @@ _MAC_RE = re.compile(r'(keccak256|keccak_?256|sha3_?256|createHmac|hmac|timingSa
 
 def extract_crypto_recipe(source):
     """Recipe pieces in a node's source as [{name, provenance, value}].
-    provenance: cipher / kdf / vault_field / byte_length (iv, salt, nonce length) / mac."""
+    provenance: cipher, kdf, vault_field, mac, or byte_length for iv/salt/nonce sizes."""
     out = []
     seen = set()
 
@@ -140,8 +140,8 @@ def extract_crypto_recipe(source):
     return out
 
 
-# Minified bundles often pass algorithm names as module-scope constants ({name:a,iv:i}, .toString(n)).
-# The regex only catches the variable reference; the value is resolved lexically (_scope_const).
+# Minified bundles often pass algorithm names as module-scope constants: {name:a,iv:i}, .toString(n).
+# The regex catches the variable; _scope_const resolves its value lexically.
 _FREEVAR_CIPHER_RE = re.compile(r'(?:name|algorithm)\s*:\s*([A-Za-z_$][\w$]*)')
 _FREEVAR_ENCODING_RE = re.compile(
     r'(?:\.toString\(|TextDecoder\s*\(|TextEncoder\s*\()\s*([A-Za-z_$][\w$]*)\s*[),]'
@@ -154,14 +154,14 @@ _CIPHER_ALG_VALUES = {
 }
 _ENCODING_VALUES = {"utf-8", "utf8", "hex", "base64", "latin1", "ascii", "binary"}
 
-# Max source length for param extraction. Decrypt, KDF and MAC routines are hundreds to a few thousand
+# Max source length for param extraction. Decrypt, KDF and MAC routines run up to a few thousand
 # chars; in module wrappers of hundreds of thousands, one-letter props get misread as params.
 _MAX_RECIPE_SOURCE_LEN = 8000
 
 
 def resolve_freevar_recipe(fid, source, jelly, sources, range_index, cache):
-    """Resolve cipher/encoding names passed as free variables. Returns [(name, 'scope-const', value)].
-    Only values that are known algorithm or encoding names are kept."""
+    """[(name, 'scope-const', value)] for cipher and encoding names passed as free variables.
+    Only known algorithm or encoding names are kept."""
     out = []
     seen = set()
 
@@ -188,8 +188,8 @@ def resolve_freevar_recipe(fid, source, jelly, sources, range_index, cache):
     return out
 
 
-# Same for free variables in KDF param slots (iterations:r with const r=3e5).
-# Names limited to the standard ones from RFC 8018, RFC 7914 and WebCrypto; numeric values only.
+# Same for free variables in KDF param slots, as in iterations:r with const r=3e5.
+# Standard names from RFC 8018, RFC 7914 and WebCrypto only; numeric values only.
 _FREEVAR_KDFPARAM_RE = re.compile(
     r'(?<![\w$.])(iterations|N|r|p|c|dkLen|dklen|keylen)\s*:\s*([A-Za-z_$][\w$]*)(?![\w$]|\s*[.(\[])'
 )
@@ -215,8 +215,8 @@ def resolve_freevar_kdf_params(fid, source, jelly, sources, range_index, cache):
     return out
 
 
-# KDF params passed as static property constants (hmacSha512(p, d, X.DEFAULT_ITERATIONS) with
-# X.DEFAULT_ITERATIONS=2e4). Taken only when PROP contains a standard param name and all assignments
+# KDF params passed as static property constants, as in hmacSha512(p,d,X.DEFAULT_ITERATIONS) with
+# X.DEFAULT_ITERATIONS=2e4. Taken only when PROP contains a standard param name and all assignments
 # within _STATIC_PROP_WINDOW chars of the function agree on one value.
 _STATIC_PROP_REF_RE = re.compile(
     r'(?<![\w$.])([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)(?![\w$]|\s*\(|\s*=(?!=))')
@@ -269,7 +269,7 @@ def resolve_static_prop_kdf_params(fid, source, jelly, sources):
     return out
 
 
-# max hops to follow delegation from a decrypt candidate in call direction (same as BFS max_depth)
+# Max call-direction hops when following delegation from a decrypt candidate. Matches BFS max_depth.
 DELEGATION_MAX_HOPS = 4
 
 
@@ -284,7 +284,7 @@ def _func_head_name(src):
 
 
 # Key chain: if the return path of `x = await f(…)` reaches a decrypt function, x is plaintext from an
-# earlier stage (multi-stage vault). Depth is twice the delegation hops so one storage-side and one
+# earlier stage of a multi-stage vault. Depth is twice the delegation hops so one storage-side and one
 # decrypt-side delegation both fit.
 _KEY_CHAIN_DEPTH = 2 * DELEGATION_MAX_HOPS
 _ASSIGN_CALL_RE = re.compile(

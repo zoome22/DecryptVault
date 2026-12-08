@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render a verified decrypt flow as HTML: a stage graph plus tabs (summary and algorithm, LLM reasoning, code).
+"""Render a verified decrypt flow as HTML: a stage graph plus tabs for summary and algorithm, LLM reasoning and code.
 The PNG is a capture of the same page with ?paper=1[&lang=ko].
 """
 from __future__ import annotations
@@ -105,7 +105,7 @@ def parse_exclude(value) -> list[str]:
 
 @functools.lru_cache(maxsize=None)
 def beautify(code):
-    """Pretty-print with jsbeautifier if installed (optional dependency), else return code as is."""
+    """Pretty-print with jsbeautifier if installed, else return code as is."""
     try:
         import jsbeautifier
     except Exception:
@@ -215,7 +215,7 @@ def original_sources(flow, function_ids, symbols):
             pretty = beautify(get_source(loc, sources))
             out[str(fid)] = {"code": pretty, "file": loc, "role": "소스 근거 함수",
                              "resolved_facts": resolved_constants(pretty)}
-    # Symbols without a Jelly function id (e.g. $m4_M1) are cut out by brace matching.
+    # Symbols without a Jelly function id, e.g. $m4_M1, are cut out by brace matching.
     files = data.get("files", [])
     for symbol in symbols:
         for idx, source_entry in sources.items():

@@ -1,4 +1,4 @@
-"""Code-writing prompt (c3): selection response, flow sources, cryptolib signatures and record shape.
+"""Code-writing prompt c3: selection response, flow sources, cryptolib signatures and record shape.
 
 No scheme templates or default values go in."""
 from __future__ import annotations
@@ -95,7 +95,7 @@ _TEMPLATE_EN = """Code-writing instruction ({VERSION})
 TEMPLATE = _TEMPLATE_EN if EN else _TEMPLATE_KO
 
 
-# APIs implemented outside the bundle (WASM), so the source does not show what they do. Matched by
+# APIs implemented in WASM outside the bundle, so the source does not show what they do. Matched by
 # API name, not wallet; semantics are from the public trustwallet/wallet-core source. {1} becomes the SHA size.
 _PBKDF2_RE = re.compile(r"\.PBKDF2\.hmacSha(512|256)\s*\(")
 _HEX_ENC_RE = re.compile(r"\.HexCoding\.encode\s*\(")
@@ -194,7 +194,7 @@ _TOKEN = re.compile(r"[A-Za-z_$][\w$]*")
 
 
 def trim_shape(shape: Any, text: str) -> Any | None:
-    """Keep only objects (with their paths) that have fields named in the analysis. None if none match.
+    """Keep only objects that have fields named in the analysis, with their paths. None if none match.
 
     An object is kept if two or more of its keys appear in the analysis, or one does and its path contains a
     4+ char word from the analysis. Sub-objects are expanded only if they hold a named key, else folded to {…}.

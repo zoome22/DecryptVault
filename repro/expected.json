@@ -1,0 +1,109 @@
+{
+  "source": "final run 2026-12-07 (final_run_en), DV_LANG=en, v12-en; candidates from the 2026-12-03 paper bundle",
+  "wallets": {
+    "metamask": {
+      "callgraph": "jelly/metamask-13.55.0.0/callgraph/background.callgraph.json",
+      "src": "jelly/metamask-13.55.0.0/src",
+      "prompt_sha256": "2b353b42fbb6a6bfa8758f9176538a1dce6b6920b3abe4f1c8ede0b502621aec",
+      "candidates": [
+        "68851",
+        "71222",
+        "73943",
+        "79541"
+      ],
+      "main_nodes_sha256": "a72e588e7f92564012f63c10d4195bf3f97e3961deb3b1e6649de6c20c0f12a8",
+      "decryptor": "metamask__func73943.py",
+      "fingerprint": "fb65fca6c820"
+    },
+    "rabby": {
+      "callgraph": "jelly/rabby-0.94.15/callgraph/background.callgraph.json",
+      "src": "jelly/rabby-0.94.15/src",
+      "prompt_sha256": "51a402c2cbd6caa8fcd5309f3c8e08b6fac2c9a5c4fbdb7d42f554aa58d6261b",
+      "candidates": [
+        "3385",
+        "16019",
+        "43230",
+        "43231",
+        "70245",
+        "79573",
+        "79593",
+        "82477",
+        "82590",
+        "82610",
+        "98860"
+      ],
+      "main_nodes_sha256": "3aadf7b920f1e17642f07be4dbd56d8b0e20f3d2b26538c38477b94479df4201",
+      "decryptor": "rabby__func16019.py",
+      "fingerprint": "94fa4647ba0d"
+    },
+    "coinbase": {
+      "callgraph": "jelly/coinbase-3.151.0/callgraph/extension.callgraph.json",
+      "src": "jelly/coinbase-3.151.0/src",
+      "prompt_sha256": "5df5fb94e78ca27c02d47c041d42d90ae43583c98ee7c0101aae670c8e11e031",
+      "candidates": [
+        "1",
+        "3418",
+        "7422",
+        "13756",
+        "21867",
+        "27818",
+        "27822",
+        "82295",
+        "96974",
+        "105956",
+        "108863"
+      ],
+      "main_nodes_sha256": "5160d6907ed6b12ccb8f578325ee47c635cdd48cf90e4d995781af7883235652",
+      "decryptor": "coinbase__func27818.py",
+      "fingerprint": "765a11e38889"
+    },
+    "phantom": {
+      "callgraph": "jelly/phantom-26.38.1/callgraph/background.callgraph.json",
+      "src": "jelly/phantom-26.38.1/src",
+      "prompt_sha256": "6178fcfe27f1ddcff78c9012f2bf22c5b260cf1281a934563f1914c20637e4a0",
+      "candidates": [
+        "6520",
+        "6639",
+        "7779",
+        "7849",
+        "13317",
+        "22333",
+        "30017",
+        "30018",
+        "30028",
+        "30041",
+        "30043",
+        "30059",
+        "30061",
+        "30070",
+        "42644",
+        "42651",
+        "42654",
+        "42657",
+        "42663",
+        "48595",
+        "57479"
+      ],
+      "main_nodes_sha256": "95614bf22835a9e63693e3d09854dcfa97241fcebc294f9b87dca127d74e98e6",
+      "decryptor": "phantom__func30041.py",
+      "fingerprint": "bd569f8b7407"
+    },
+    "trust": {
+      "callgraph": "jelly/trust/jelly_result.json",
+      "src": "jelly/trust",
+      "prompt_sha256": "c6cff1ff1f1f62515af8b5f368f254d8f2c0e32688d599cf2fcc6a7c6deae2c9",
+      "candidates": [
+        "60130",
+        "87504",
+        "110409",
+        "113919",
+        "113920",
+        "116178",
+        "116179"
+      ],
+      "main_nodes_sha256": "3ed7c23947d74a76749c3316a60742e6d3b18ed7c300c67e9aeddeca6e40f9e0",
+      "decryptor": "trust__func110409.py",
+      "fingerprint": "f1bb57b72f5e"
+    }
+  }
+}

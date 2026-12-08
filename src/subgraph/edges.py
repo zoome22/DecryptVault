@@ -17,14 +17,14 @@ from .sources import (
 )
 from .trace import extract_call_args, get_callsite_snippet
 
-# Two kinds of calls Jelly misses, recovered from source syntax. Existing edges are not re-added.
+# Calls Jelly misses, recovered from source syntax. Edges Jelly already has are skipped.
 #
-#   name wrapper    esbuild's H = (a, b) => D(a, "name", {…}) (D = Object.defineProperty) returns its
-#                   first argument, so with V = H(<function literal>, "…"), V(…) calls that function.
+#   name wrapper    esbuild's H = (a, b) => D(a, "name", {…}), with D = Object.defineProperty, returns
+#                   its first argument, so after V = H(<function literal>, "…"), V(…) calls that literal.
 #                   Jelly doesn't follow defineProperty's return value. Linked only when V is assigned
 #                   once in the file and never rebound.
-#   callback arg    A function literal with no caller that is an argument to another call
-#                   (f(…, x => …)) gets an edge from the function making that call.
+#   callback arg    A caller-less function literal passed to a call, as in f(…, x => …), gets an edge
+#                   from the function making that call.
 
 _NAME_HELPER_RE = re.compile(
     r'(?<![\w$.])(' + _JS_ID + r')\s*=\s*\(\s*(' + _JS_ID + r')\s*,\s*' + _JS_ID
@@ -39,7 +39,7 @@ _BRACKET_RE = re.compile(r'[()\[\]{}]')
 
 
 class _NewEdgeSink:
-    """Collects new edges and their call site records, skipping ones Jelly already has or we already added."""
+    """New edges and their call site records. Skips edges Jelly has or that were already added."""
 
     def __init__(self, rc, callee_of):
         self.rc, self.callee_of = rc, callee_of
@@ -81,8 +81,8 @@ def _helper_bound_names(fidx, text, helpers, fid_starting_at):
 
 
 def _bound_name_usage(text, bound):
-    """One pass over the file: assignment count and call offsets per name, plus names rebound
-    by a function declaration or parameter."""
+    """(n_assign, calls, rebound) for the bound names in one pass. Rebound means redeclared as a
+    function or parameter."""
     n_assign, calls, rebound = defaultdict(int), defaultdict(list), set()
     for m in re.finditer(r'(?<![\w$.])(' + _JS_ID + r')\s*(=(?![=>])|\()', text):
         name = m.group(1)
@@ -121,9 +121,8 @@ def _name_wrapper_edges(fidx, text, sink, fid_starting_at, enclosing):
 
 
 def _argument_list_open(text, s, j):
-    """Offset of the '(' opening the argument list holding the callback (starts at s, previous
-    non-space char at j), or -1. Walks bracket positions backwards since a per-char loop is slow on
-    large bundles."""
+    """Offset of the '(' opening the argument list that holds the callback at s, or -1. j is the
+    previous non-space char. Walks bracket positions backwards; a per-char loop is slow on big bundles."""
     if text[j] == "(":
         return j
     depth, k = 0, -1
@@ -141,8 +140,8 @@ def _argument_list_open(text, s, j):
 
 
 def _callee_before(text, k, helpers):
-    """(name, offset) of the callee before '(' at k. If it isn't an identifier, the ')' or ']'
-    itself. None if it's not a call we link."""
+    """(name, offset) of the callee before the '(' at k, or of the ')' or ']' for a non-identifier
+    callee. None if it's not a call we link."""
     e = k - 1
     while e >= 0 and text[e].isspace():
         e -= 1
@@ -207,10 +206,9 @@ def build_helper_callback_edges(jelly, sources, caller_of, callee_of):
     return sink.edges, sink.records
 
 
-# DI property injection. The decorator helper call H([inject(Svc)], Target.prototype, "prop", 2) puts
-# an Svc instance on this.prop at runtime. Jelly misses it, so this.prop.m(…) -> Svc.m has no edge.
-# Linked only when Svc resolves to a class with a method of that name. Token and constructor
-# injection are not handled.
+# DI property injection: the decorator call H([inject(Svc)], Target.prototype, "prop", 2) puts a Svc
+# instance on this.prop at runtime, which Jelly misses. this.prop.m(…) is linked to Svc.m only when
+# Svc resolves to a class with method m. Token and constructor injection are not handled.
 _DI_PROP_DECL_RE = re.compile(
     r'\(\[([^\[\]]{1,300})\]\s*,\s*(' + _JS_ID + r')\.prototype\s*,\s*"(' + _JS_ID + r')"\s*,'
     r'\s*(?:\d+|void 0|null|undefined)\s*\)')
@@ -230,7 +228,7 @@ def _balanced_close(text, open_idx, limit):
 
 
 class _DIClassIndex:
-    """Per-file class definitions, body spans and top-level methods (name -> Jelly fid)."""
+    """Per-file class definitions, body spans and top-level methods as name -> Jelly fid."""
 
     def __init__(self, fidx, text, fn_index, rc, off_of):
         self.fidx, self.text = fidx, text
@@ -268,7 +266,7 @@ class _DIClassIndex:
             top_end = -1
             for srow, scol, erow, ecol, fid in items[lo:hi]:
                 s_off, e_off = self.off_of(fidx, srow, scol), self.off_of(fidx, erow, ecol)
-                # skip nested functions. Jelly end columns are exclusive, so adjacent methods have end == start.
+                # Skip nested functions. Jelly end columns are exclusive, so adjacent methods have end == start.
                 if s_off < top_end:
                     continue
                 top_end = e_off
@@ -338,7 +336,7 @@ def _callsite_code_and_args(location, sources, method_hint=None):
     return compact[:600], args
 
 
-# output keeps only 20 per callee, so stop collecting early for hot callees
+# Output keeps 20 per callee, so stop early for hot callees.
 _MAX_SITES_PER_CALLEE = 40
 
 

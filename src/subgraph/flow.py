@@ -24,7 +24,7 @@ from .trace import _IDENT_RE
 _DV_EN = os.environ.get("DV_LANG", "en").lower() != "ko"
 
 
-# where the vault container comes from in traced args (platform API, serialization format)
+# Where the vault container comes from in traced args.
 _VAULT_SOURCE_PATS = [
     (re.compile(r'storage\.(?:local|session|sync)\.(?:get|getItem)\([^)]{0,60}\)'), "browser-storage"),
     (re.compile(r'JSON\.parse\([^)]{0,40}\)'), "parsed-json"),
@@ -32,7 +32,7 @@ _VAULT_SOURCE_PATS = [
 
 
 def _cipher_mode(name):
-    """Normalize a cipher name to its mode. Key size is ignored (aes-128 and aes-256 are the same mode)."""
+    """Cipher name to its mode, ignoring key size: aes-128-gcm and aes-256-gcm are both gcm."""
     n = str(name).lower()
     if "xsalsa" in n or "secretbox" in n:
         return "xsalsa20-poly1305"
@@ -42,9 +42,9 @@ def _cipher_mode(name):
     return m.group(1) if m else n
 
 
-# A candidate with at least this many distinct modes is a generic library (lowlevel_library).
-# A vault record fixes one cipher (crypto.cipher in a V3 keystore, AES-GCM in browser-passworder),
-# so code handling several modes is a mode dispatch table.
+# A candidate with this many distinct cipher modes is a generic library, flagged lowlevel_library.
+# A vault record fixes one cipher, like crypto.cipher in a V3 keystore or AES-GCM in
+# browser-passworder, so code handling several modes is a dispatch table.
 CIPHER_CATALOG_MIN_MODES = 2
 
 
@@ -53,7 +53,7 @@ _KS_FIELD_RE = re.compile(r'(?:^|[^\w])crypto[/.](?:ciphertext|cipherparams|ciph
 
 
 def extract_vault_source(traced):
-    """[(label, expr)] vault source expressions found in a node's traced ({arg: [producer...]})."""
+    """[(label, expr)] vault sources in a node's traced map {arg: [producer...]}."""
     out = []
     seen = set()
     for prods in (traced or {}).values():
@@ -124,8 +124,8 @@ def build_flow_story(storage_nodes, key_nodes, decrypt_nodes, roles):
 
 
 # Boundary wrapper: a function whose body is just `return a.b.c(<its own args, unchanged>)`. When the
-# implementation lives outside the bundle (WASM, runtime API), this last JS frame is the only place
-# the real API name shows up.
+# implementation is outside the bundle, as with WASM or a runtime API, this last JS frame is the only
+# place the real API name appears.
 _FWD_WRAPPER_RE = re.compile(
     r'\s*(?:static\s+)?(?:async\s+)?(?:function\b\s*\*?\s*)?(?:' + r'[A-Za-z_$][\w$]*' + r')?\s*'
     r'\(([^()]*)\)\s*\{\s*return\s+'
@@ -201,8 +201,8 @@ def _operation_features(src):
 
 
 def _library_flags(crypto_parameters):
-    """(JSON_wallet, lowlevel_library). Flags only; candidates and their order are unchanged.
-    Code reading V3 keystore fields is an import codec for external keystore files, not the installed vault."""
+    """(JSON_wallet, lowlevel_library). Flags only; candidate order is unaffected.
+    Code reading V3 keystore fields is an import codec for keystore files, not the installed vault."""
     json_wallet = any(
         _KS_FIELD_RE.search(str(cp.get("value", ""))) for cp in crypto_parameters
     )
@@ -230,7 +230,7 @@ class _FlowContext:
         self.node_set = set(nodes)
         self.adjacency = defaultdict(list)
         self.directed_edges = set(edges)
-        # set order depends on the hash seed; build adjacency in id order so path choice is stable.
+        # Set order depends on the hash seed; id order keeps path choice stable.
         for caller, callee in sorted(edges, key=_id_pair_key):
             self.adjacency[caller].append(callee)
             self.adjacency[callee].append(caller)
@@ -287,7 +287,7 @@ class _FlowContext:
             return cached
         jelly, sources = self.jelly, self.sources
         src = self.source_of(fid)
-        # in huge module wrappers one-letter props etc. get misread as params, so skip some extractors
+        # In huge module wrappers one-letter props get misread as params, so skip those extractors.
         huge = len(src) > _MAX_RECIPE_SOURCE_LEN
         items = []
         if not huge:
@@ -397,7 +397,7 @@ class _FlowContext:
         return closure
 
     def all_chains(self):
-        """Key chains per decrypt node in the subgraph, [(var, call name, path)]. Computed once."""
+        """Key chains per decrypt node in the subgraph as [(var, call name, path)]. Cached."""
         if self._all_chains is None:
             self._all_chains = {}
             decrypts = (x for x, r in self.roles.items() if r == "decrypt" and x in self.node_set)
@@ -487,7 +487,7 @@ class _FlowContext:
         return candidate_edge_set
 
     def _crypto_parameters(self, core_nodes, chain_recs):
-        """Recipe params plus vault_source expressions and key chain (decrypt_output) records."""
+        """Recipe params plus vault_source and decrypt_output key chain records."""
         crypto_parameters = self.recipe_parameters(core_nodes)
         vs_seen = set()
         for fid in sorted(core_nodes, key=int):

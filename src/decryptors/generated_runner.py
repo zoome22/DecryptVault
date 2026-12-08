@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Validate, register and run LLM-written decryptors (decrypt(record, password)) and
-extractors (extract(records, ext_id)).
+"""Validate, register and run LLM-written code: decryptors define decrypt(record, password),
+extractors define extract(records, ext_id).
 
-The AST checks (import allowlist, no I/O, no dynamic execution, no dunders) and the reduced builtins
-are defense in depth, not a sandbox. Plain Python exec can be escaped, so this relies on the
-assumption that users only run it on their own vault with their own password.
+The AST checks and reduced builtins are defense in depth, not a sandbox. They enforce an import
+allowlist and block I/O, dynamic execution and dunders. Plain exec can be escaped, so this assumes
+users run it only on their own vault with their own password.
 """
 from __future__ import annotations
 
@@ -165,8 +165,8 @@ def run(code: str, args: tuple, spec: dict) -> Any:
     return load(code, spec)(*args)
 
 
-# Exception messages can contain the password or plaintext (e.g. ValueError from int(password)), so
-# reports carry only what is fixed before execution: the exception class name, the line number and
+# Exception messages can contain the password or plaintext, e.g. ValueError from int(password).
+# Reports carry only what is fixed before execution: the exception class name, the line number and
 # text in the generated code, function names in the call chain below it, and a message only if it
 # equals a string constant in the generated code.
 _REPORT_CODE_LINE = 200

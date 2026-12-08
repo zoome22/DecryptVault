@@ -1,4 +1,4 @@
-"""Minimal LevelDB reader for Chrome extension storage.local and IndexedDB (.ldb SSTables, .log WriteBatches).
+"""Minimal LevelDB reader for Chrome extension storage.local and IndexedDB: .ldb SSTables and .log WriteBatches.
 
 Compressed blocks need cramjam.
 """

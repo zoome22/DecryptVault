@@ -1,4 +1,4 @@
-"""Function selection prompt (v12): candidate cards and per-candidate flows from the evidence package."""
+"""Function selection prompt v12: candidate cards and per-candidate flows from the evidence package."""
 from __future__ import annotations
 
 import collections
@@ -7,7 +7,7 @@ import os
 import re
 from typing import Any
 
-# English unless DV_LANG=ko (the Korean prompts are translations). Other modules read this too.
+# English unless DV_LANG=ko. The Korean prompts are translations. Other modules read this too.
 EN = os.environ.get("DV_LANG", "en").lower() != "ko"
 
 
@@ -169,7 +169,7 @@ def flow_functions(c: dict[str, Any], edges: list[tuple[str, str]]) -> set[str]:
 
 def render_candidates(pkg: dict[str, Any], jelly: str | None = None,
                       src_dir: str | None = None, include_libs: bool = False) -> str:
-    """Candidate cards. Library-flagged candidates get one line, or full cards with include_libs=True (stage 2)."""
+    """Candidate cards. Library-flagged candidates get one line, or full cards with include_libs=True in stage 2."""
     cands = pkg.get("decrypt_candidates", [])
     byid = nodes_by_id(pkg)
     keep = [c for c in cands if include_libs or not _is_library(c)]
@@ -196,7 +196,7 @@ def render_candidates(pkg: dict[str, Any], jelly: str | None = None,
 
 
 def candidate_flows(pkg: dict[str, Any], include_libs: bool = False) -> dict[str, set[str]]:
-    """Candidate id → flow function ids. include_libs=True (stage 2) keeps library-flagged candidates."""
+    """Candidate id → flow function ids. In stage 2, include_libs=True keeps library-flagged candidates."""
     el = edges(pkg)
     return {str(c["decrypt_function_id"]): flow_functions(c, el)
             for c in pkg.get("decrypt_candidates", []) if include_libs or not _is_library(c)}
@@ -238,7 +238,7 @@ def build_prompt_for(pkg: dict[str, Any]) -> str:
     return build_prompt(pkg, inputs.get("jelly"), inputs.get("src_dir"))
 
 
-# Stage 2 (vault indirection): the stage-1 plaintext points to another encrypted record; pick that
+# Stage 2, vault indirection: the stage-1 plaintext points to another encrypted record; pick that
 # record's decrypt function. Library-flagged candidates stay in since they may be the inner keystore decryptor.
 VERSION_STAGE2 = "v12-stage2-en" if EN else "v12-stage2"
 
@@ -304,7 +304,7 @@ STAGE2_TEMPLATE = _STAGE2_TEMPLATE_EN if EN else _STAGE2_TEMPLATE_KO
 
 
 def _render_inner_record(referenced_records: list | None) -> str:
-    """Render run_decrypt's vault_indirection.referenced_records ([{key, shape}]), or a generic form if empty."""
+    """Render run_decrypt's vault_indirection.referenced_records, a [{key, shape}] list, or a generic form if empty."""
     if not referenced_records:
         if EN:
             return ("(See vault_indirection.referenced_records in the stage-1 run_decrypt result. "

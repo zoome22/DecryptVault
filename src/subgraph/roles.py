@@ -4,7 +4,7 @@ from collections import defaultdict, deque
 
 from .sources import _extract_func_span, get_source, parse_func_location
 
-# A tuple in require_all means any one of them (API aliases, casing variants).
+# A tuple in require_all matches any of its items: API aliases or casing variants.
 KEYWORD_GROUPS = {
     "key_derivation": {
         # WebCrypto: importKey the password, then PBKDF2 via deriveKey or deriveBits
@@ -19,7 +19,7 @@ KEYWORD_GROUPS = {
         ],
         "require_any": [],
     },
-    # KDF implementations outside WebCrypto. Keywords come only from the specs and reference argument names.
+    # KDF implementations outside WebCrypto. Keywords come from the specs and reference argument names only.
     #   scrypt : RFC 7914, Node.js crypto.scrypt, Web3 Secret Storage kdfparams{n, r, p, dklen, salt}
     #   pbkdf2 : RFC 8018, Node.js crypto.pbkdf2, Web3 Secret Storage kdfparams{c, dklen, prf, salt}
     #   argon2 : RFC 9106 Argon2(P, S, parallelism p, tag length T, memory m, passes t)
@@ -128,8 +128,8 @@ def identify_target_functions(jelly, sources):
     return results
 
 
-# Standard decrypt primitives: WebCrypto (subtle), Node crypto (createDecipher*),
-# NaCl secretbox (libsodium, tweetnacl, XSalsa20-Poly1305).
+# Standard decrypt primitives: WebCrypto subtle, Node crypto createDecipher*, and NaCl secretbox
+# as in libsodium and tweetnacl.
 DECRYPT_PRIMS = (
     "crypto.subtle.decrypt", "subtle.decrypt", "subtle.unwrapKey",
     "createDecipheriv", "createDecipher",
@@ -151,7 +151,7 @@ def classify_role(fid, jelly, sources):
         if any(kw in src_raw for kw in cond.get("require_any", [])):
             return role
 
-    # A plain decrypt( call (wrapper) counts only when there are no storage or plaintext hints.
+    # A plain decrypt( wrapper call counts only when there are no storage or plaintext hints.
     if "decrypt(" in src_raw:
         return "decrypt"
     return None
@@ -188,7 +188,7 @@ _semantic_score_cache = {}
 
 
 def _semantic_neighbor_score(fid, jelly, sources):
-    """Neighbor priority: number of stages with visible hints (vault load, KDF, decrypt, plaintext parse). Unweighted."""
+    """Neighbor priority: how many of vault load, KDF, decrypt and plaintext parse show hints. Unweighted."""
     if fid in _semantic_score_cache:
         return _semantic_score_cache[fid]
 
@@ -248,7 +248,7 @@ def bfs_subgraph(seeds, callee_of, caller_of, jelly, sources, max_neighbors=5, m
 
 
 def keep_connected_graph(nodes, edges, roles, seeds=None):
-    """Drop nodes (and their roles) with no edges. Seeds are kept."""
+    """Drop edgeless nodes and their roles, keeping seeds."""
     seeds = set(seeds or [])
     connected = {fid for edge in edges for fid in edge}
     kept_nodes = {n for n in nodes if n in connected or n in seeds}

@@ -1,36 +1,34 @@
 # DecryptVault
 
-An MCP server that statically analyzes a browser-extension wallet through a [Jelly](https://github.com/cs-au-dk/jelly) call graph, finds the function that decrypts its vault, and produces a decryptor and a flow graph. The host LLM (Claude Code or similar) picks the function and writes the code; the tools supply evidence, prompts and checks.
+An MCP server that finds a browser-extension wallet's vault decryption code in a [Jelly](https://github.com/cs-au-dk/jelly) call graph, writes a decryptor and renders the flow. The host LLM picks the function and writes the code. The tools supply evidence, prompts and checks.
 
-For forensics and research. Only analyze wallets you own, with passwords you know. Plaintext (mnemonics, keys) is never returned or logged; you get a success flag and a fingerprint.
+For forensics and research. Only analyze wallets you own, with passwords you know. Plaintext is never returned or logged.
 
 ## Install
 
-Python 3.10+. Chrome or Edge is needed for the PNG output.
+Python 3.10+. PNG output needs Chrome or Edge.
 
 ```bash
 git clone https://github.com/zoome22/DecryptVault && cd DecryptVault
 pip install -r requirements.txt
 ```
 
-You need the extension's Jelly call-graph JSON and its source.
-- For the five wallets in the paper, unpack the separately distributed `jelly.7z` at the repo root (`7z x jelly.7z` gives `jelly/`). Paths are listed [below](#inputs-for-the-five-wallets).
-- For any other extension, run Jelly on its source.
+You need the extension's Jelly call graph and source. For the five wallets in the paper, unpack `jelly.7z` at the repo root. For other extensions, run Jelly on the source.
 
-## Use with MCP
+## MCP
 
-1. Register the server. Ask your agent to add this repo's `jelly_mcp.py` as an MCP server, or copy `.mcp.example.json` to `.mcp.json` and fill in the absolute path of `jelly_mcp.py`.
-2. Ask for an analysis, giving the call graph and source:
-   > Analyze `jelly/metamask-13.55.0.0/callgraph/background.callgraph.json` (source `jelly/metamask-13.55.0.0/src`).
+1. Copy `.mcp.example.json` to `.mcp.json` and set the path to `jelly_mcp.py`, or ask your agent to add it.
+2. Ask for an analysis:
+   > Analyze `jelly/metamask-13.55.0.0/callgraph/background.callgraph.json`, source `jelly/metamask-13.55.0.0/src`.
 
-   The agent calls `extract_subgraph`, `codify` and `export_verified_flow`, and ends with a decryptor and a flow graph (HTML and PNG).
-3. Optionally decrypt. When the agent asks "Shall we decrypt the installed vault?", put password candidates in `secrets/pw.txt` (not in chat) and say yes. `run_decrypt` runs the registered decryptor.
+   The agent ends with a decryptor and a flow graph in HTML and PNG.
+3. To decrypt, put password candidates in `secrets/pw.txt` and say yes when asked.
 
-Tool text is English. Set `DV_LANG=ko` for Korean.
+Set `DV_LANG=ko` for Korean tool text.
 
-## Use from the command line
+## CLI
 
-`run_pipeline.py` runs the same steps without an LLM. Each step writes a prompt to `out/llm_input/` and stops; pass the LLM's answer on the next run. Add one option per step:
+`run_pipeline.py` runs the same steps without an LLM. Each step writes a prompt to `out/llm_input/` and stops. Pass the LLM's answer on the next run.
 
 ```bash
 CG="--callgraph jelly/metamask-13.55.0.0/callgraph/background.callgraph.json --src jelly/metamask-13.55.0.0/src --tag metamask"
@@ -38,26 +36,20 @@ CG="--callgraph jelly/metamask-13.55.0.0/callgraph/background.callgraph.json --s
 python run_pipeline.py $CG                                             # 1. selection prompt
 python run_pipeline.py $CG --skip-subgraph --selection-file answer.txt # 2. code prompt
 python run_pipeline.py $CG --skip-subgraph --selection-file answer.txt \
-    --decryptor-file decrypt.py                                        # 3. register decryptor, reconstruction prompt
-    # then add:  --flow-file flow.json                                  # 4. result HTML and PNG
-    #            --wallet metamask --decrypt --password-file secrets/pw.txt   # 5. decrypt the installed vault
+    --decryptor-file decrypt.py                                        # 3. reconstruction prompt
+    # then add:  --flow-file flow.json                                  # 4. HTML and PNG
+    #            --wallet metamask --decrypt --password-file secrets/pw.txt   # 5. decrypt
 ```
 
-| File | Contents |
-|---|---|
-| `answer.txt` | the LLM's full answer to the selection prompt (with `select=N`) |
-| `decrypt.py` | the `def decrypt(record, password)` the LLM wrote from the code prompt |
-| `flow.json` | the result JSON the LLM filled in from the reconstruction prompt |
+`answer.txt`, `decrypt.py` and `flow.json` are the LLM's answers to the three prompts. Run `python run_pipeline.py --help` for all options.
 
-`--wallet` is one of metamask, rabby, coinbase, phantom, trust; for other extensions use `--ext-id <id>`. See `python run_pipeline.py --help`.
+## Passwords
 
-## Passwords and plaintext
+- One candidate per line in `secrets/pw.txt`. `secrets/` is git-ignored.
+- Plaintext goes only to `secrets/output.<wallet>.txt`. `--no-reveal` turns that off.
+- Without the extension installed, put the original Chrome `User Data` in `vault_transfer/` or set `JELLY_VAULT_DIR`.
 
-- Put password candidates in `secrets/pw.txt`, one per line (see `secrets/pw.txt.example`). `secrets/` is git-ignored.
-- Plaintext is written only to `secrets/output.<wallet>.txt`. On the CLI, `--no-reveal` skips that.
-- On a machine without the extension, unpack the original machine's Chrome `User Data` as `vault_transfer/` at the repo root, or point `JELLY_VAULT_DIR` at it.
-
-## Inputs for the five wallets
+## Inputs
 
 | Wallet | Call graph | Source |
 |---|---|---|
@@ -69,15 +61,13 @@ python run_pipeline.py $CG --skip-subgraph --selection-file answer.txt \
 
 ## Outputs
 
-Everything goes under `out/`, which is not tracked.
-
 | Path | Contents |
 |---|---|
-| `out/subgraph/` | call-graph analysis and evidence packages (MCP) |
-| `out/llm_input/` | evidence packages and per-step prompts (CLI) |
+| `out/subgraph/` | evidence packages from MCP |
+| `out/llm_input/` | evidence packages and prompts from the CLI |
 | `out/llm_output/decrypt_code/` | registered decryptors |
-| `out/llm_output/decrypt_flow/` | result JSON, HTML and PNG |
-| `out/log/` | raw selection answers, source lookups, decryption runs |
+| `out/llm_output/decrypt_flow/` | result JSON, HTML, PNG |
+| `out/log/` | selection answers, source lookups, decryption runs |
 
 ## Layout
 
@@ -85,19 +75,19 @@ Everything goes under `out/`, which is not tracked.
 |---|---|
 | `jelly_mcp.py` | MCP server |
 | `run_pipeline.py` | CLI |
-| `src/subgraph/` | call-graph analysis engine (`python -m subgraph` from `src/`) |
-| `src/decryptors/` | crypto primitives; checks and runs generated decryptors |
-| `src/wallet_access/` | Chrome extension storage (LevelDB) reader |
-| `src/visualize/` | result HTML and PNG renderer |
-| `src/*_protocol.py` | selection, code and reconstruction prompts |
-| `tests/` | regression tests |
+| `src/subgraph/` | call-graph analysis, `python -m subgraph` from `src/` |
+| `src/decryptors/` | crypto primitives, generated-code checks |
+| `src/wallet_access/` | Chrome extension storage reader |
+| `src/visualize/` | HTML and PNG renderer |
+| `src/*_protocol.py` | prompts |
+| `repro/` | reproduces the paper's final run |
 
-## Tests
-
-Prompts, algorithm expressions, MCP tool descriptions, result HTML and engine output are compared against the hashes in `tests/golden/`. The HTML and engine tests need `jelly/` and are skipped without it.
+## Reproduce the paper
 
 ```bash
-pip install pytest
-python -m pytest                    # engine: trust only (~40 s)
-DV_FULL_ENGINE=1 python -m pytest   # all 13 call graphs (~2.5 min)
+python repro/reproduce.py             # needs jelly/
+python repro/reproduce.py --decrypt   # also needs the vaults and secrets/pw.txt
 ```
+
+Each wallet's evidence package and selection prompt are rebuilt and checked against the final run
+of 2026-12-07. `--decrypt` also runs that run's decryptors and checks the plaintext fingerprints.

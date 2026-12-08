@@ -52,7 +52,7 @@ def _find(vocab, text: str) -> list[str]:
             if shown not in out:
                 out.append(shown)
 
-    # Drop a generic name when a more specific one is present (AES-GCM vs AES-256-GCM, Argon2 vs Argon2id).
+    # Drop a generic name like AES-GCM or Argon2 when a specific one like AES-256-GCM or Argon2id is present.
     has_argon_variant = any(x.startswith("Argon2") and x != "Argon2" for x in out)
     return [n for n in out
             if not (n == "Argon2" and has_argon_variant)

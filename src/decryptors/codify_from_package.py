@@ -22,7 +22,7 @@ with contextlib.suppress(Exception):  # keep Unicode output from crashing a cp94
 
 
 def pkg_label(path) -> str:
-    """Package (wallet) label from an llm.json path. Used in generated decryptor file names."""
+    """Wallet label from an llm.json path, used in generated decryptor file names."""
     base = os.path.basename(str(path))
     for suf in (".llm.json", "_llm.json", ".json"):
         if base.endswith(suf):
@@ -58,7 +58,7 @@ def candidate_evidence(pkg: dict[str, Any], func_id) -> dict[str, Any]:
         for key in {cp.get("provenance"), cp.get("name")}:
             if key in ("kdf", "cipher", "mac"):
                 g[key].add(str(cp.get("value")).lower())
-    # KDF tags from two or more functions mean the password goes through a KDF twice (preprocessing).
+    # KDF tags in two or more functions mean the password is preprocessed by a second KDF.
     kdf_funcs = {str(cp.get("from_func")) for cp in params
                  if cp.get("provenance") == "kdf" and cp.get("from_func")}
     return {"selected_func": str(func_id), "crypto_parameters": params,
@@ -86,9 +86,9 @@ def generated_path_for(path, func_id) -> str:
     return registered_path(_rev_name(path, func_id, run_index(path, func_id)), DECRYPTOR)
 
 
-# Decryptor fix limit, counted as distinct code hashes (SHA-256) per (package, function).
-# 0 means only the first submission counts. Contract or safety failures (generated_invalid) are not
-# written to the ledger, so they don't count as fixes.
+# Decryptor fix limit, counted as distinct SHA-256 code hashes per (package, function).
+# 0 means only the first submission counts. generated_invalid results are not written to the
+# ledger, so they don't count as fixes.
 MAX_FIXES = 0
 _REVISION_LEDGER = str(Path(__file__).resolve().parents[2] / "out" / "log" / "codify_revisions.jsonl")
 
@@ -124,7 +124,7 @@ def _fix_limit_reason() -> str:
 
 
 def register_code(path, func_id, decryptor_code: str) -> dict[str, Any]:
-    """Validate a generated decryptor (contract and safety) and register it.
+    """Check a generated decryptor's contract and safety, then register it.
 
     status is ok|generated_invalid|fix_limit_reached. path is the package path; the caller checks
     the candidate."""
@@ -139,7 +139,7 @@ def register_code(path, func_id, decryptor_code: str) -> dict[str, Any]:
     if not reg["ok"]:
         return {"status": "generated_invalid", "selected_func": str(func_id),
                 "generated_issues": reg["issues"], "allowed_imports": reg["allowed_imports"],
-                "reason": ("decryptor_code failed the contract (def decrypt(record, password)) or safety checks. "
+                "reason": ("decryptor_code failed the contract or safety checks. "
                            "Fix the listed issues and send it again." if EN else
                            "decryptor_code 가 계약(def decrypt(record, password))·안전 검증을 통과하지 "
                            "못했다. issues 를 보고 고쳐 다시 넘긴다.")}

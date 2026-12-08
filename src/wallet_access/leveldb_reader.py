@@ -1,8 +1,3 @@
-"""Minimal LevelDB reader for Chrome extension storage.local and IndexedDB: .ldb SSTables and .log WriteBatches.
-
-Compressed blocks need cramjam.
-"""
-
 import glob
 import os
 import struct
@@ -40,7 +35,6 @@ def _decompress(data: bytes, comp: int) -> bytes:
 
 
 def _parse_block(block: bytes):
-    """SSTable data or index block to [(key, value)], with prefix compression undone."""
     n = len(block)
     if n < 4:
         return []
@@ -162,7 +156,6 @@ def read_log(path):
 
 
 def read_leveldb(directory):
-    """All records in a directory, .ldb files first, then .log. Later entries are newer."""
     recs = []
     for p in sorted(glob.glob(os.path.join(directory, "*.ldb"))):
         recs.extend(read_sstable(p))

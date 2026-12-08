@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Run the MCP server's pipeline from the command line, one step at a time.
-
-No LLM is called. Each step writes the prompt for the LLM to out/llm_input/ and stops; pass the answer
-back on the next run to continue.
+"""The MCP pipeline without MCP. Each step writes the next LLM prompt to out/llm_input/ and stops.
 
   1) python run_pipeline.py --callgraph CG --src SRC --tag NAME                  -> selection prompt
   2) ... --skip-subgraph --selection-file answer.txt                             -> code prompt
@@ -167,7 +164,7 @@ def run(args) -> str:
     func, answer = _selection(sl, args)
     recorded = sl.latest_response(str(pkg), func) if func and answer else None
     if recorded and recorded.get("response") == answer:
-        answer = ""  # same answer as last run: don't log it twice
+        answer = ""
     if not func:
         _ask_selection(mcp, pkg, args.tag)
     _codify(mcp, args, str(pkg), func, answer, decryptor_code)

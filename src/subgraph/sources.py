@@ -1,5 +1,3 @@
-"""Jelly JSON and source loading, location strings, function range index, text helpers."""
-
 import bisect
 import contextlib
 import functools
@@ -45,7 +43,6 @@ def load_sources(src_dir, file_list):
 
 
 def load_inputs(jelly_path, src_dir):
-    """(jelly, sources). Progress goes to stderr so it stays off the MCP stdio channel."""
     with contextlib.redirect_stdout(sys.stderr):
         data = load_jelly(str(jelly_path))
         return data, load_sources(str(src_dir or "."), data.get("files", []))
@@ -139,21 +136,15 @@ def _func_source_cached(fid, jelly, sources, cache):
 
 @functools.lru_cache(maxsize=None)
 def _compile_cached(pattern):
-    """Unbounded cache. Big bundles overflow re's internal 512-entry cache."""
     return re.compile(pattern)
 
 
 def _file_texts(sources, trailing_row):
-    """{fidx: (text, line start offsets)}.
-
-    trailing_row adds a start for the row after the last newline, where Jelly sometimes ends a function.
-    """
     return {fidx: ("\n".join(src["lines"]), _line_starts(src["lines"], trailing_row))
             for fidx, src in sources.items()}
 
 
 def _balanced_body(text, open_idx, limit=20000):
-    """Body between the '{' at text[open_idx] and its matching '}'. None if unclosed within limit."""
     depth, quote, esc = 0, None, False
     end = min(len(text), open_idx + limit)
     for i in range(open_idx, end):
@@ -178,7 +169,6 @@ def _balanced_body(text, open_idx, limit=20000):
 
 
 def _split_top_level(body):
-    """Split on top-level commas. Returns [(piece, start offset)]."""
     out, depth, quote, esc, start = [], 0, None, False, 0
     for i, ch in enumerate(body):
         if quote:
@@ -202,8 +192,6 @@ def _split_top_level(body):
     return out
 
 
-# Max entries to walk back through the start-sorted array when looking for an enclosing function.
-# Function ranges nest, so the innermost one starts shortly before the call site.
 _ENCLOSING_SCAN_CAP = 600
 
 
@@ -223,7 +211,6 @@ def _build_function_range_index(jelly):
                 (func["start_row"], func["start_col"],
                  func["end_row"], func["end_col"], int(fid), str(fid))
             )
-    # Single-line bundles put tens of thousands of functions in one row bucket, hence the bisect keys.
     by_file_row_sorted = {}
     for key, items in by_file_row.items():
         items.sort(key=lambda it: it[0])
@@ -237,7 +224,6 @@ def _build_function_range_index(jelly):
 
 
 def _find_enclosing_function(call_loc, jelly, range_index=None):
-    """id of the smallest function containing call_loc."""
     call = parse_func_location(call_loc)
     if not call:
         return None
@@ -249,7 +235,6 @@ def _find_enclosing_function(call_loc, jelly, range_index=None):
     row_entry = by_file_row.get((call["file_idx"], call["start_row"]))
     if row_entry:
         cols, items = row_entry
-        # A single-line function can only contain calls that end on the same row
         if call["end_row"] <= call["start_row"]:
             i = bisect.bisect_right(cols, call["start_col"]) - 1
             scanned = 0
@@ -276,15 +261,12 @@ def _find_enclosing_function(call_loc, jelly, range_index=None):
     return min(candidates)[3] if candidates else None
 
 
-# Minified one-letter names aren't unique per file, but rebuilding the scope chain from Jelly's
-# function ranges lets us resolve them to the nearest scope's declaration.
 def _containing_functions(target_loc_str, range_index, exclude_fid=None, cap=12):
-    """Ids of functions containing target_loc_str, innermost first, which is lexical scope chain order."""
     call = parse_func_location(target_loc_str)
     if not call:
         return []
     by_file_row, multiline_sorted = range_index
-    cands = []  # (row_span, col_or_size, fid)
+    cands = []
     row_entry = by_file_row.get((call["file_idx"], call["start_row"]))
     if row_entry and call["end_row"] <= call["start_row"]:
         cols, items = row_entry
@@ -320,10 +302,6 @@ def _containing_functions(target_loc_str, range_index, exclude_fid=None, cap=12)
 
 
 def _span_offset_to_loc(aloc, span_text, offset, nl_positions=None):
-    """Offset in a function span laid out by _extract_func_span to a zero-length loc_str, 1-based cols.
-
-    nl_positions, the newline offsets in span_text, lets huge spans bisect instead of count.
-    """
     if nl_positions is None:
         before = span_text[:offset]
         nl = before.count("\n")
@@ -341,7 +319,6 @@ def _span_offset_to_loc(aloc, span_text, offset, nl_positions=None):
 
 
 def _function_start_index(jelly):
-    """Per-file function start index: fidx -> (keys[(row,col)], items[(row,col,erow,ecol,fid)])."""
     per = defaultdict(list)
     for fid, loc_str in jelly.get("functions", {}).items():
         loc = parse_func_location(loc_str)
@@ -355,15 +332,14 @@ def _function_start_index(jelly):
     return out
 
 
-_FUNC_START_TOL = 7   # allowed gap between a declaration and Jelly's start column, e.g. "async "
+_FUNC_START_TOL = 7
 
 
 def _position_helpers(texts, jelly, range_index, fn_index):
-    """Offset <-> (row, col) conversion and function lookup, shared by module, callback and DI edge recovery."""
     def rc(fidx, off):
         starts = texts[fidx][1]
         r = bisect.bisect_right(starts, off) - 1
-        return r + 1, off - starts[r] + 1          # 1-based (row, col)
+        return r + 1, off - starts[r] + 1
 
     def off_of(fidx, row, col):
         return texts[fidx][1][row - 1] + col - 1

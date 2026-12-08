@@ -1,6 +1,3 @@
-"""Detect decrypted plaintext that points to another storage record instead of holding the seed.
-
-The call graph does not show this link, so the check goes by plaintext content alone."""
 from __future__ import annotations
 
 import contextlib
@@ -11,10 +8,10 @@ from typing import Any
 
 _BIP39_LENGTHS = (12, 15, 18, 21, 24)
 _ENTROPY_LENGTHS = (16, 20, 24, 28, 32)
-_MIN_REF_LEN = 4   # shorter strings match by accident too often
+_MIN_REF_LEN = 4
 
 _SEP = re.compile(r"[\s,/|;]+")
-_NUMBERING = re.compile(r"\d+[.)]")      # numbering tokens like "1." "12)"
+_NUMBERING = re.compile(r"\d+[.)]")
 
 
 @functools.lru_cache(maxsize=None)
@@ -37,7 +34,6 @@ def _tokens_are_mnemonic(tokens) -> bool:
 
 
 def _words_of(s: str) -> list[str] | None:
-    """Normalized word list if s is a BIP39 phrase in any separator, numbering or case, else None."""
     words = [t.lower() for t in _split_tokens(s) if not _NUMBERING.fullmatch(t)]
     return words if _tokens_are_mnemonic(words) else None
 
@@ -50,7 +46,6 @@ def _digit_list(s: str) -> list[int] | None:
 
 
 def _as_byte_seq(a) -> bytes | None:
-    """int list or {0:..,1:..} Buffer form → bytes, only if every value is in 0..255."""
     if isinstance(a, dict):
         try:
             items = sorted(((int(k), v) for k, v in a.items()), key=lambda kv: kv[0])
@@ -63,7 +58,6 @@ def _as_byte_seq(a) -> bytes | None:
 
 
 def _mnemonic_from_bytes(b: bytes) -> int | None:
-    """Word count if b is a UTF-8 mnemonic or entropy of a valid length, else None."""
     with contextlib.suppress(Exception):
         words = _words_of(b.decode("utf-8"))
         if words:
@@ -76,12 +70,11 @@ def _mnemonic_from_bytes(b: bytes) -> int | None:
 
 
 def as_object(pt: Any) -> Any:
-    """Normalize decryptor output: bytes → str, or int list if not UTF-8; JSON string → parsed."""
     if isinstance(pt, (bytes, bytearray)):
         try:
             pt = bytes(pt).decode("utf-8", "strict")
         except Exception:
-            return list(pt)        # kept for the entropy check
+            return list(pt)
     if isinstance(pt, str):
         try:
             return json.loads(pt.strip())
@@ -93,7 +86,6 @@ def as_object(pt: Any) -> Any:
 
 
 def _iter_mnemonics(obj: Any):
-    """Yield (how, phrase) for each BIP39 mnemonic in obj. how is direct, bytes or indices."""
     stack = [obj]
     while stack:
         o = stack.pop()
@@ -122,24 +114,21 @@ def _iter_mnemonics(obj: Any):
                 if len(o) in _BIP39_LENGTHS and all(isinstance(x, int) and 0 <= x <= 2047 for x in o):
                     m, _wl = _mnemonic_tool()
                     phrase = " ".join(m.wordlist[x] for x in o)
-                    # Require a valid checksum so random int arrays don't match.
                     if m.check(phrase):
                         yield "indices", phrase
                         continue
-                stack.extend(reversed(o))      # keep document order
+                stack.extend(reversed(o))
             else:
                 stack.extend(reversed(list(o.values())))
 
 
 def find_mnemonic(obj: Any) -> dict | None:
-    """{how, words} if a BIP39 mnemonic is present, else None. The phrase itself is not returned."""
     for how, phrase in _iter_mnemonics(as_object(obj)):
         return {"how": how, "words": len(phrase.split())}
     return None
 
 
 def mnemonic_phrases(obj: Any) -> list[str]:
-    """Distinct mnemonic phrases in obj. Only for rendering the local plaintext file."""
     out: list[str] = []
     with contextlib.suppress(Exception):
         for _how, phrase in _iter_mnemonics(as_object(obj)):
@@ -166,7 +155,6 @@ def _collect_strings(o: Any, out: list[str]) -> None:
 
 
 def _is_encrypted_record(rec: Any) -> bool:
-    """Generic markers only: {data,iv,salt} or {crypto:{ciphertext..}}."""
     if not isinstance(rec, dict):
         return False
     if {"data", "iv", "salt"} <= set(rec):
@@ -176,10 +164,6 @@ def _is_encrypted_record(rec: Any) -> bool:
 
 
 def _refs_into_storage(values: list[str], keys: list[str]) -> list[str]:
-    """Storage keys referenced by any of values.
-
-    Counts exact matches, or id references where the key ends with `<prefix><sep><value>`.
-    """
     out: list[str] = []
     keyset = set(keys)
     for s in values:
@@ -194,7 +178,6 @@ def _refs_into_storage(values: list[str], keys: list[str]) -> list[str]:
 
 
 def detect(plaintext_bytes: bytes, storage: dict) -> dict | None:
-    """Referenced keys if the plaintext points to other encrypted records in storage, else None."""
     if not isinstance(storage, dict) or not storage:
         return None
     obj = as_object(plaintext_bytes)
@@ -204,7 +187,6 @@ def detect(plaintext_bytes: bytes, storage: dict) -> dict | None:
     _collect_strings(obj, values)
     keys = list(storage.keys())
     refs = _refs_into_storage(values, keys)
-    # A referenced record that is an id list rather than encrypted gets followed one more hop.
     followed: list[str] = []
     for r in refs:
         rec = storage.get(r)

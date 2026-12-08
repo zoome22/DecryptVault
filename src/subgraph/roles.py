@@ -1,13 +1,9 @@
-"""Seed keyword matching, node role classification, call graph construction and BFS subgraph."""
-
 from collections import defaultdict, deque
 
 from .sources import _extract_func_span, get_source, parse_func_location
 
-# A tuple in require_all matches any of its items: API aliases or casing variants.
 KEYWORD_GROUPS = {
     "key_derivation": {
-        # WebCrypto: importKey the password, then PBKDF2 via deriveKey or deriveBits
         "require_all": [
             "importKey",
             "PBKDF2",
@@ -19,10 +15,6 @@ KEYWORD_GROUPS = {
         ],
         "require_any": [],
     },
-    # KDF implementations outside WebCrypto. Keywords come from the specs and reference argument names only.
-    #   scrypt : RFC 7914, Node.js crypto.scrypt, Web3 Secret Storage kdfparams{n, r, p, dklen, salt}
-    #   pbkdf2 : RFC 8018, Node.js crypto.pbkdf2, Web3 Secret Storage kdfparams{c, dklen, prf, salt}
-    #   argon2 : RFC 9106 Argon2(P, S, parallelism p, tag length T, memory m, passes t)
     "key_derivation_scrypt": {
         "require_all": [("scrypt", "Scrypt", "SCRYPT")],
         "require_any": ["salt", "N", "dkLen", "dklen", "keylen", "kdfparams"],
@@ -42,10 +34,8 @@ GROUP_COLORS = {
     "key_derivation": "#e67e22",
 }
 
-# Keywords for tagging nodes reached during BFS
 ROLE_KEYWORDS = {
     "storage": {
-        # Platform storage API names only: chrome.storage and Web Storage.
         "require_any": [
             "chrome.storage", "storage.local", "storage.session",
             "local.get", "session.get",
@@ -62,7 +52,6 @@ ROLE_KEYWORDS = {
         ],
     },
     "plaintext": {
-        # Spec terms: BIP-39 mnemonic, passphrase, BIP-32 master key, private key.
         "require_any": [
             "mnemonic", "passphrase",
             "privateKey", "private_key",
@@ -79,7 +68,6 @@ ROLE_COLORS = {
 
 
 def identify_target_functions(jelly, sources):
-    """Seed candidates matching KEYWORD_GROUPS, as {fid: {loc, loc_str, matched}}."""
     functions = jelly.get("functions", {})
     total = len(functions)
     results = {}
@@ -93,7 +81,6 @@ def identify_target_functions(jelly, sources):
             continue
         lines = sources[loc["file_idx"]]["lines"]
         if loc["start_row"] == loc["end_row"]:
-            # Single-line function: search within the range instead of slicing a huge bundle line.
             row = loc["start_row"] - 1
             if row >= len(lines):
                 continue
@@ -128,8 +115,6 @@ def identify_target_functions(jelly, sources):
     return results
 
 
-# Standard decrypt primitives: WebCrypto subtle, Node crypto createDecipher*, and NaCl secretbox
-# as in libsodium and tweetnacl.
 DECRYPT_PRIMS = (
     "crypto.subtle.decrypt", "subtle.decrypt", "subtle.unwrapKey",
     "createDecipheriv", "createDecipher",
@@ -143,7 +128,6 @@ def classify_role(fid, jelly, sources):
     if not src_raw:
         return None
 
-    # A decrypt primitive wins over storage or plaintext hints.
     if any(kw in src_raw for kw in DECRYPT_PRIMS):
         return "decrypt"
 
@@ -151,14 +135,12 @@ def classify_role(fid, jelly, sources):
         if any(kw in src_raw for kw in cond.get("require_any", [])):
             return role
 
-    # A plain decrypt( wrapper call counts only when there are no storage or plaintext hints.
     if "decrypt(" in src_raw:
         return "decrypt"
     return None
 
 
 def classify_role_flags(source):
-    """All role flags visible in source, for display and search. Unlike classify_role, not exclusive."""
     src = source or ""
     flags = []
     if any(kw in src for kw in ROLE_KEYWORDS["storage"]["require_any"]):
@@ -188,7 +170,6 @@ _semantic_score_cache = {}
 
 
 def _semantic_neighbor_score(fid, jelly, sources):
-    """Neighbor priority: how many of vault load, KDF, decrypt and plaintext parse show hints. Unweighted."""
     if fid in _semantic_score_cache:
         return _semantic_score_cache[fid]
 
@@ -211,11 +192,10 @@ def _rank_neighbors(fids, jelly, sources, limit):
 
 
 def bfs_subgraph(seeds, callee_of, caller_of, jelly, sources, max_neighbors=5, max_depth=4):
-    """Expand from seeds to callers and callees, up to max_neighbors per direction and max_depth hops."""
     visited = set(seeds)
     edges = set()
     roles = {}
-    classified = set()   # includes nodes with no role, so they aren't reclassified
+    classified = set()
 
     def remember_role(fid):
         if fid in seeds or fid in classified:
@@ -248,7 +228,6 @@ def bfs_subgraph(seeds, callee_of, caller_of, jelly, sources, max_neighbors=5, m
 
 
 def keep_connected_graph(nodes, edges, roles, seeds=None):
-    """Drop edgeless nodes and their roles, keeping seeds."""
     seeds = set(seeds or [])
     connected = {fid for edge in edges for fid in edge}
     kept_nodes = {n for n in nodes if n in connected or n in seeds}
@@ -262,7 +241,6 @@ def keep_connected_graph(nodes, edges, roles, seeds=None):
 
 
 def keep_seed_connected_graph(seeds, nodes, edges, roles):
-    """Keep only the components connected to a seed, ignoring direction."""
     node_set = set(nodes)
     adjacent = defaultdict(list)
     for caller, callee in edges:
@@ -289,6 +267,5 @@ def keep_seed_connected_graph(seeds, nodes, edges, roles):
 
 
 def select_display_graph(seeds, analysis_nodes, analysis_edges, analysis_roles):
-    """Graph shown in the report, HTML and JSON."""
     nodes, edges, roles = keep_connected_graph(analysis_nodes, analysis_edges, analysis_roles, seeds=seeds)
     return keep_seed_connected_graph(seeds, nodes, edges, roles)

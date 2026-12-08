@@ -1,23 +1,3 @@
-"""Build the vault-decryption subgraph and LLM evidence package from a Jelly call graph.
-
-KDF implementations are the seeds. A BFS over the augmented call graph collects decrypt
-candidates and where their parameters come from.
-
-Modules
-  sources     Jelly and source loading, location parsing, function range index
-  roles       seed keywords, role classification, call graph, BFS
-  trace       value back-tracing through call args, declarations, scope constants
-  recipe      crypto params, recipe extraction, key chain, param map
-  crossmodule call edges between bundled modules
-  edges       name-preserving wrappers, callbacks, DI edges, call site map
-  flow        flow summary per decrypt candidate
-  output      graph JSON, HTML, LLM evidence package
-  cli         command line, python -m subgraph
-
-To experiment with the rules, change globals such as _VAULT_SOURCE_PATS and
-CIPHER_CATALOG_MIN_MODES in subgraph.flow. The names re-exported here are copies; changing them has no effect.
-"""
-
 from .cli import main, print_report
 from .crossmodule import build_cross_module_edges
 from .edges import build_call_site_map, build_di_injection_edges, build_helper_callback_edges

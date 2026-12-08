@@ -1,7 +1,3 @@
-"""Thin wrappers over the KDF, cipher, encoding and MAC primitives that generated decryptors use.
-
-This is the only outside module generated_runner injects, so generated code can't use anything not here.
-"""
 from __future__ import annotations
 
 import base64
@@ -14,7 +10,6 @@ Bytesish = Union[str, bytes, bytearray, list, tuple]
 
 
 def as_bytes(x: Bytesish) -> bytes:
-    """str is encoded as UTF-8, int lists become bytes."""
     if isinstance(x, (bytes, bytearray)):
         return bytes(x)
     if isinstance(x, str):
@@ -25,20 +20,17 @@ def as_bytes(x: Bytesish) -> bytes:
 
 
 def from_b64(x: Bytesish) -> bytes:
-    """Decode base64. Bytes and int lists are returned as bytes unchanged."""
     if isinstance(x, (list, tuple, bytes, bytearray)):
         return bytes(x)
     return base64.b64decode(x)
 
 
 def from_b58(x: str | bytes) -> bytes:
-    """base58, Bitcoin alphabet."""
     import base58
     return base58.b58decode(x)
 
 
 def from_hex(s: str | bytes) -> bytes:
-    """Hex string, optional '0x' prefix."""
     if isinstance(s, (bytes, bytearray)):
         return bytes(s)
     return binascii.unhexlify(s[2:] if s.startswith("0x") else s)
@@ -50,14 +42,12 @@ def to_utf8(b: Bytesish) -> str:
 
 def pbkdf2(password: Bytesish, salt: Bytesish, iterations: int,
            dklen: int = 32, hash: str = "sha256") -> bytes:
-    """PBKDF2-HMAC. hash is a hashlib name such as 'sha256'."""
     return hashlib.pbkdf2_hmac(hash, as_bytes(password), as_bytes(salt),
                                int(iterations), int(dklen))
 
 
 def scrypt(password: Bytesish, salt: Bytesish, n: int, r: int, p: int,
            dklen: int = 32, maxmem: int = 0) -> bytes:
-    """maxmem=0 picks a limit large enough for n and r."""
     if not maxmem:
         maxmem = max(132 * 1024 * 1024, 128 * int(n) * int(r) * 2)
     return hashlib.scrypt(as_bytes(password), salt=as_bytes(salt),
@@ -66,7 +56,6 @@ def scrypt(password: Bytesish, salt: Bytesish, n: int, r: int, p: int,
 
 def argon2id(password: Bytesish, salt: Bytesish, time_cost: int, memory_cost: int,
              parallelism: int, dklen: int = 32) -> bytes:
-    """Needs argon2-cffi."""
     from argon2.low_level import hash_secret_raw, Type
     return hash_secret_raw(as_bytes(password), as_bytes(salt), time_cost=int(time_cost),
                            memory_cost=int(memory_cost), parallelism=int(parallelism),
@@ -74,21 +63,16 @@ def argon2id(password: Bytesish, salt: Bytesish, time_cost: int, memory_cost: in
 
 
 def aes_gcm_decrypt(key: bytes, iv: bytes, data: bytes, aad: bytes | None = None) -> bytes:
-    """Tag is the last 16 bytes of data, as in WebCrypto.
-
-    Raises on a tag mismatch, so it doubles as a password check."""
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     return AESGCM(key).decrypt(iv, data, aad)
 
 
 def aes_ctr_decrypt(key: bytes, iv: bytes, data: bytes) -> bytes:
-    """iv is the initial 16-byte counter block."""
     from Crypto.Cipher import AES
     return AES.new(key, AES.MODE_CTR, initial_value=iv, nonce=b"").decrypt(data)
 
 
 def aes_cbc_decrypt(key: bytes, iv: bytes, data: bytes, unpad: bool = True) -> bytes:
-    """unpad=True strips PKCS#7 padding, only if the padding is well formed."""
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
     dec = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
     pt = dec.update(data) + dec.finalize()
@@ -101,19 +85,16 @@ def aes_cbc_decrypt(key: bytes, iv: bytes, data: bytes, unpad: bool = True) -> b
 
 def chacha20poly1305_decrypt(key: bytes, nonce: bytes, data: bytes,
                              aad: bytes | None = None) -> bytes:
-    """12-byte nonce. Tag is appended to data."""
     from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
     return ChaCha20Poly1305(key).decrypt(nonce, data, aad)
 
 
 def secretbox_open(key: bytes, nonce: bytes, ciphertext: bytes) -> bytes:
-    """NaCl secretbox, XSalsa20-Poly1305. 24-byte nonce."""
     import nacl.secret
     return nacl.secret.SecretBox(key).decrypt(ciphertext, nonce)
 
 
 def keccak256(data: Bytesish) -> bytes:
-    """Keccak-256 as used by Ethereum. Different padding, so not the same as SHA3-256."""
     from Crypto.Hash import keccak
     h = keccak.new(digest_bits=256)
     h.update(as_bytes(data))
@@ -137,13 +118,11 @@ def ct_equal(a: Bytesish, b: Bytesish) -> bool:
 
 
 def bip39_from_entropy(entropy: Bytesish) -> str:
-    """Entropy to an English BIP39 mnemonic. Needs the mnemonic package."""
     from mnemonic import Mnemonic
     return Mnemonic("english").to_mnemonic(as_bytes(entropy))
 
 
 def find_records(store, fields) -> list:
-    """Depth-first search of a JSON value for objects that have all of fields. Returns [(path, obj)]."""
     need = set(fields)
     out = []
 
@@ -161,7 +140,6 @@ def find_records(store, fields) -> list:
     return out
 
 
-# Symbols generated_runner injects into the exec namespace.
 __all__ = [
     "as_bytes", "from_b64", "from_b58", "from_hex", "to_utf8",
     "pbkdf2", "scrypt", "argon2id",

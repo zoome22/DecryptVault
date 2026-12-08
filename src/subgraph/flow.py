@@ -1,5 +1,3 @@
-"""Per-candidate flow summary: role coverage, crypto parameters, library flags."""
-
 import os
 import re
 from collections import defaultdict, deque
@@ -20,11 +18,9 @@ from .roles import DECRYPT_PRIMS
 from .sources import _build_function_range_index, format_location, get_source
 from .trace import _IDENT_RE
 
-# Only the decrypt_output chain text depends on the language; DV_LANG=ko gives Korean.
 _DV_EN = os.environ.get("DV_LANG", "en").lower() != "ko"
 
 
-# Where the vault container comes from in traced args.
 _VAULT_SOURCE_PATS = [
     (re.compile(r'storage\.(?:local|session|sync)\.(?:get|getItem)\([^)]{0,60}\)'), "browser-storage"),
     (re.compile(r'JSON\.parse\([^)]{0,40}\)'), "parsed-json"),
@@ -32,7 +28,6 @@ _VAULT_SOURCE_PATS = [
 
 
 def _cipher_mode(name):
-    """Cipher name to its mode, ignoring key size: aes-128-gcm and aes-256-gcm are both gcm."""
     n = str(name).lower()
     if "xsalsa" in n or "secretbox" in n:
         return "xsalsa20-poly1305"
@@ -42,18 +37,13 @@ def _cipher_mode(name):
     return m.group(1) if m else n
 
 
-# A candidate with this many distinct cipher modes is a generic library, flagged lowlevel_library.
-# A vault record fixes one cipher, like crypto.cipher in a V3 keystore or AES-GCM in
-# browser-passworder, so code handling several modes is a dispatch table.
 CIPHER_CATALOG_MIN_MODES = 2
 
 
-# V3 keystore field paths. Bundles use either slash or dot notation.
 _KS_FIELD_RE = re.compile(r'(?:^|[^\w])crypto[/.](?:ciphertext|cipherparams|cipher|kdfparams|kdf|mac)')
 
 
 def extract_vault_source(traced):
-    """[(label, expr)] vault sources in a node's traced map {arg: [producer...]}."""
     out = []
     seen = set()
     for prods in (traced or {}).values():
@@ -96,7 +86,6 @@ LLM_EVIDENCE_PATTERNS = {
 
 
 def collect_evidence(source, max_hits_per_group=6):
-    """LLM_EVIDENCE_PATTERNS keywords present in source. All-lowercase keywords match case-insensitively."""
     source = source or ""
     evidence = {}
     lower_source = source.lower()
@@ -123,18 +112,14 @@ def build_flow_story(storage_nodes, key_nodes, decrypt_nodes, roles):
     return story
 
 
-# Boundary wrapper: a function whose body is just `return a.b.c(<its own args, unchanged>)`. When the
-# implementation is outside the bundle, as with WASM or a runtime API, this last JS frame is the only
-# place the real API name appears.
 _FWD_WRAPPER_RE = re.compile(
     r'\s*(?:static\s+)?(?:async\s+)?(?:function\b\s*\*?\s*)?(?:' + r'[A-Za-z_$][\w$]*' + r')?\s*'
     r'\(([^()]*)\)\s*\{\s*return\s+'
     r'((?:this\.)?[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)\(([^()]*)\)\s*;?\s*\}')
-_FWD_TRAIL_TOL = 2   # get_source sometimes includes a char past the function end
+_FWD_TRAIL_TOL = 2
 
 
 def forwarding_wrapper_target(src):
-    """The forwarded call target if src is a boundary wrapper, else None."""
     m = _FWD_WRAPPER_RE.match(src or "")
     if not m or len((src or "").rstrip()) - m.end() > _FWD_TRAIL_TOL:
         return None
@@ -201,8 +186,6 @@ def _operation_features(src):
 
 
 def _library_flags(crypto_parameters):
-    """(JSON_wallet, lowlevel_library). Flags only; candidate order is unaffected.
-    Code reading V3 keystore fields is an import codec for keystore files, not the installed vault."""
     json_wallet = any(
         _KS_FIELD_RE.search(str(cp.get("value", ""))) for cp in crypto_parameters
     )
@@ -219,8 +202,6 @@ def _id_pair_key(edge):
 
 
 class _FlowContext:
-    """Shared state for build_flow_summary: subgraph adjacency and per-node caches."""
-
     def __init__(self, target_funcs, nodes, edges, roles, jelly, sources, param_map, callee_of_full):
         self.target_funcs = target_funcs
         self.roles = roles
@@ -239,12 +220,11 @@ class _FlowContext:
         self._op_features_cache = {}
         self._freevar_range_index = _build_function_range_index(jelly)
         self._freevar_cache = {}
-        self._node_params_cache = {}   # a node can appear in several candidates
+        self._node_params_cache = {}
         self._chain_cache = {}
         self._all_chains = None
         self._full_callees = callee_of_full or {}
         self.storage_nodes = []
-
 
     def source_of(self, fid):
         if fid not in self._src_cache:
@@ -287,7 +267,6 @@ class _FlowContext:
             return cached
         jelly, sources = self.jelly, self.sources
         src = self.source_of(fid)
-        # In huge module wrappers one-letter props get misread as params, so skip those extractors.
         huge = len(src) > _MAX_RECIPE_SOURCE_LEN
         items = []
         if not huge:
@@ -305,7 +284,6 @@ class _FlowContext:
             items += [(m.group(1), "runtime", m.group(0), fid) for m in _RUNTIME_PARAM_RE.finditer(src)]
         self._node_params_cache[fid] = items
         return items
-
 
     def path_edges(self, path):
         out = []
@@ -336,8 +314,6 @@ class _FlowContext:
         return []
 
     def nearest_path(self, starts, target, max_len=7):
-        """Shortest call-direction path from any of starts to target, at most max_len nodes.
-        Ignoring direction would join unrelated crypto code through shared wrappers."""
         best = []
         for start in starts:
             candidate = self._directed_path(start, target)
@@ -348,8 +324,6 @@ class _FlowContext:
         return best
 
     def delegation_paths(self, start):
-        """Shortest call-direction paths from start to storage, KDF and decrypt nodes within
-        DELEGATION_MAX_HOPS hops."""
         prev = {start: None}
         frontier = [start]
         out = []
@@ -372,8 +346,6 @@ class _FlowContext:
         return out
 
     def dataflow_closure(self, base_nodes, max_rounds=2):
-        """Grow the candidate within the subgraph: producers of argument values, and crypto-related
-        siblings called by the same caller."""
         closure = set(base_nodes)
         for _ in range(max_rounds):
             added = set()
@@ -397,7 +369,6 @@ class _FlowContext:
         return closure
 
     def all_chains(self):
-        """Key chains per decrypt node in the subgraph as [(var, call name, path)]. Cached."""
         if self._all_chains is None:
             self._all_chains = {}
             decrypts = (x for x, r in self.roles.items() if r == "decrypt" and x in self.node_set)
@@ -408,7 +379,6 @@ class _FlowContext:
         return self._all_chains
 
     def boundary_wrappers(self, base_nodes):
-        """Boundary wrappers called by base_nodes that have no callees in the full call graph."""
         out = set()
         for fid in sorted(base_nodes, key=int):
             for callee in self.adjacency.get(fid, []):
@@ -418,7 +388,6 @@ class _FlowContext:
                 if forwarding_wrapper_target(self.source_of(callee)):
                     out.add(callee)
         return out
-
 
     def candidate_roles(self, candidate_nodes):
         features = [self.operation_features(fid) for fid in candidate_nodes]
@@ -434,9 +403,7 @@ class _FlowContext:
         }
 
     def recipe_parameters(self, candidate_nodes):
-        """Crypto params of the candidate nodes, one per (name, provenance, value)."""
         found = {}
-        # first node seen becomes from_func, so go in id order
         for fid in sorted(candidate_nodes, key=int):
             for name, prov, val, ff in self.extract_node_crypto_params(fid):
                 found.setdefault((name, prov, str(val)),
@@ -445,11 +412,9 @@ class _FlowContext:
         return sorted(found.values(), key=lambda p: (p["provenance"], p["name"]))
 
     def _gather_candidate(self, decrypt_fid):
-        """Producer and consumer paths around a decrypt node. Returns (node set, paths, key chain records)."""
         candidate_nodes = {decrypt_fid}
         paths = []
 
-        # direct callers hold the real args passed to a generic crypto function
         direct_callers = sorted(
             (fid for fid in self.adjacency.get(decrypt_fid, []) if (fid, decrypt_fid) in self.directed_edges),
             key=int,
@@ -463,12 +428,10 @@ class _FlowContext:
             paths.append(storage_path)
             candidate_nodes.update(storage_path)
 
-        # storage read, KDF or decrypt delegated through callbacks or wrappers
         for path in self.delegation_paths(decrypt_fid):
             paths.append(path)
             candidate_nodes.update(path)
 
-        # multi-stage vault: plaintext from an earlier decrypt is this stage's key
         chain_recs = [(decrypt_fid, var, name, path)
                       for var, name, path in self.all_chains().get(decrypt_fid, [])]
         for f, _, _, path in chain_recs:
@@ -487,7 +450,6 @@ class _FlowContext:
         return candidate_edge_set
 
     def _crypto_parameters(self, core_nodes, chain_recs):
-        """Recipe params plus vault_source and decrypt_output key chain records."""
         crypto_parameters = self.recipe_parameters(core_nodes)
         vs_seen = set()
         for fid in sorted(core_nodes, key=int):
@@ -511,18 +473,15 @@ class _FlowContext:
         return crypto_parameters
 
     def build_decrypt_candidate(self, decrypt_fid, index):
-        """Candidate built from the producers and consumers around one decrypt node."""
         candidate_nodes, paths, chain_recs = self._gather_candidate(decrypt_fid)
         candidate_nodes = self.dataflow_closure(candidate_nodes)
 
-        # boundary wrappers are evidence only; roles, params and rank are computed without them.
         core_nodes = set(candidate_nodes)
         candidate_nodes = core_nodes | self.boundary_wrappers(core_nodes)
         candidate_edge_set = self._candidate_edges(paths, candidate_nodes)
 
         coverage = self.candidate_roles(core_nodes)
         missing = [name for name, present in coverage.items() if not present]
-        # only used for presentation order
         evidence_score = sum(map(bool, coverage.values()))
         crypto_parameters = self._crypto_parameters(core_nodes, chain_recs)
         status = "COMPLETE" if not missing else ("PARTIAL" if coverage["decryption"] else "INSUFFICIENT")
@@ -551,8 +510,6 @@ class _FlowContext:
         }
 
     def ranked_candidates(self, decrypt_nodes):
-        """One candidate per decrypt node. rank is only presentation order: roles covered, then
-        shorter function, then id. Library flags are not used."""
         decrypt_candidates = [
             self.build_decrypt_candidate(fid, index)
             for index, fid in enumerate(decrypt_nodes, 1)
@@ -570,7 +527,6 @@ class _FlowContext:
 
 
 def build_flow_summary(target_funcs, nodes, edges, roles, jelly, sources, param_map=None, callee_of_full=None):
-    """One candidate per decrypt node, with data flow role coverage and parameter evidence."""
     ctx = _FlowContext(target_funcs, nodes, edges, roles, jelly, sources, param_map or {}, callee_of_full)
     node_set = ctx.node_set
 

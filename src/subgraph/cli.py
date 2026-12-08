@@ -1,8 +1,4 @@
-"""CLI entry point: augment call graph, BFS, trace params, write outputs.
-
-Run from src/:
-  python -m subgraph --jelly callgraph.json --src-dir <src> [--max-neighbors 5 --max-depth 4]
-"""
+"""From src/: python -m subgraph --jelly callgraph.json --src-dir <src>"""
 
 import argparse
 import json
@@ -86,14 +82,9 @@ def _seed_functions(jelly, sources):
 
 
 def _augmented_call_graph(jelly, sources):
-    """Jelly edges plus cross-module, wrapper/callback and DI edges.
-
-    Returns (callee_of, caller_of, cross_records); cross_records are the added edges' call sites.
-    """
     print("\n[*] building call graph...")
     callee_of, caller_of = build_graph(jelly)
 
-    # Each step sees the edges added by the previous ones
     cross_records = []
     for label, step in (
         ("cross-module", lambda: build_cross_module_edges(jelly, sources)),
@@ -207,7 +198,6 @@ def main(argv=None):
     print(f"[*] JSON -> {args.json}")
 
     llm_out = build_llm_payload(target_funcs, graph_data)
-    # Recorded so reconstruction and export don't need the input paths again
     llm_out["inputs"] = {"jelly": os.path.abspath(args.jelly), "src_dir": os.path.abspath(args.src_dir)}
     _dump_json(args.llm_json, llm_out)
     print(f"[*] LLM JSON -> {args.llm_json}")

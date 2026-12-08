@@ -1,7 +1,3 @@
-"""Read Chrome extension storage.local and IndexedDB as {storage key: value}.
-
-Picking the vault record out of it is the generated decryptor's job."""
-
 import base64
 import contextlib
 import glob
@@ -30,10 +26,6 @@ _REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 
 
 def _bundled_user_data_roots():
-    """User Data folders bundled with the repo, for machines without the extension installed.
-
-    Checked in order: JELLY_VAULT_DIR, <repo>/vault_transfer, <repo>/vault. Each one either holds a
-    .../Google/Chrome/User Data tree or is a User Data directory itself."""
     roots = []
     env = os.environ.get("JELLY_VAULT_DIR", "").strip()
     cands = ([env] if env else []) + [os.path.join(_REPO, "vault_transfer"), os.path.join(_REPO, "vault")]
@@ -44,7 +36,7 @@ def _bundled_user_data_roots():
         if os.path.isdir(ud):
             roots.append(ud)
         elif os.path.isdir(os.path.join(base, "Default")) or glob.glob(os.path.join(base, "Profile*")):
-            roots.append(base)   # base is the User Data directory itself
+            roots.append(base)
     return roots
 
 
@@ -55,7 +47,6 @@ def _profiles(user_data=None):
 
 
 def _resolve_ext_id(wallet_or_id):
-    """Map a wallet name through EXT_IDS. Anything else is taken as an extension ID."""
     w = (wallet_or_id or "").lower()
     return EXT_IDS.get(w, wallet_or_id)
 
@@ -70,10 +61,6 @@ def _dir_candidates(ext_id, prof):
 
 
 def storage_dirs(wallet_or_id, user_data=None):
-    """Every LevelDB directory holding the extension's storage, as [(kind, path)].
-
-    Covers both backends and all profiles. Without user_data, falls back to the vault folders bundled
-    with the repo when local Chrome has nothing."""
     ext_id = _resolve_ext_id(wallet_or_id)
 
     def _scan(user_datas):
@@ -87,13 +74,11 @@ def storage_dirs(wallet_or_id, user_data=None):
 
 
 def storage_dir(wallet_or_id, user_data=None):
-    """First of storage_dirs. storage.local comes before IndexedDB."""
     dirs = storage_dirs(wallet_or_id, user_data)
     return dirs[0][1] if dirs else None
 
 
 def read_records(wallet_or_id, user_data=None):
-    """All LevelDB (key, value) records for the extension, merged across both backends and all profiles."""
     recs = [r for _kind, d in storage_dirs(wallet_or_id, user_data) for r in L.read_leveldb(d)]
     if not recs:
         raise FileNotFoundError(f"{wallet_or_id} storage not found "
@@ -102,18 +87,16 @@ def read_records(wallet_or_id, user_data=None):
 
 
 def extract_generic(wallet_or_id, extractor_path, user_data=None):
-    """Build the vault record from stored records with a registered generated extractor."""
     from decryptors.generated_runner import EXTRACTOR, load_path
     return load_path(extractor_path, EXTRACTOR)(read_records(wallet_or_id, user_data),
                                                 _resolve_ext_id(wallet_or_id))
 
 
 _JSON_DEC = json.JSONDecoder()
-_EMBED_SCAN_LIMIT = 2000      # max embedded JSON objects pulled from one value
+_EMBED_SCAN_LIMIT = 2000
 
 
 def _unwrap(v, depth=0):
-    """Decode nested JSON strings fully, recursing into dicts and lists."""
     if depth > 8:
         return v
     if isinstance(v, str):
@@ -132,7 +115,6 @@ def _unwrap(v, depth=0):
 
 
 def _embedded_json(text):
-    """Pull JSON objects starting at '{' out of a non-JSON value, such as IndexedDB serialization."""
     out, i, n = [], 0, 0
     while n < _EMBED_SCAN_LIMIT:
         i = text.find("{", i)
@@ -152,14 +134,13 @@ def _embedded_json(text):
 
 
 def storage_record(wallet_or_id, user_data=None):
-    """Whole extension storage as {storage key: value}."""
     out = {}
     for k, v in read_records(wallet_or_id, user_data):
         if not v:
             continue
         key = k.decode("latin-1", "replace")
         if not key.isprintable():
-            key = "".join(ch for ch in key if ch.isprintable())   # e.g. IndexedDB UTF-16 keys
+            key = "".join(ch for ch in key if ch.isprintable())
         text = v.decode("utf-8", "replace") if isinstance(v, (bytes, bytearray)) else str(v)
         try:
             val = _unwrap(json.loads(text))
@@ -168,7 +149,7 @@ def storage_record(wallet_or_id, user_data=None):
             if not found:
                 continue
             val = found[0] if len(found) == 1 else found
-        if key in out:                               # same key in both the LevelDB log and a table
+        if key in out:
             if val in [x for k2, x in out.items() if k2 == key or k2.startswith(key + "#")]:
                 continue
             n = 2
@@ -179,8 +160,7 @@ def storage_record(wallet_or_id, user_data=None):
     return out
 
 
-# Values never leave; only length and format names do. Short values can't be told apart from words
-# like "scrypt", so they get no format. If several formats match syntactically, list them all.
+# Only lengths and format names leave, never values.
 _FORMAT_MIN_LEN = 16
 _B58_ALPHABET = frozenset("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
 _HEX_RE = re.compile(r"(?:0x)?[0-9a-fA-F]+")
@@ -193,7 +173,6 @@ _B64_NOPAD_RE = re.compile(r"[A-Za-z0-9+/]+")
 
 
 def value_format(s):
-    """'|'-joined names of the formats s matches, narrowest charset first. None if s is too short."""
     if len(s) < _FORMAT_MIN_LEN:
         return None
     if _NUM_RE.fullmatch(s):
@@ -217,8 +196,7 @@ def value_format(s):
             base64.urlsafe_b64decode(unpadded + "=" * (-len(unpadded) % 4))
             fmts.append("base64url")
     elif not fmts and _B64_NOPAD_RE.fullmatch(s) and len(s) % 4 != 1:
-        # Almost any alphanumeric string is valid unpadded base64, so only list it when nothing above
-        # matched, e.g. it has + or /, or 0, O, I, l, which base58 lacks.
+        # Almost any alphanumeric string is valid base64, so list it only when nothing else matched.
         fmts.append("base64-nopad")
     if fmts and _LETTERS_RE.fullmatch(s):
         fmts.append("text")
@@ -226,7 +204,6 @@ def value_format(s):
 
 
 def shape(o, depth=0):
-    """Structure only, no secret values. Strings become str(len) or str(len,format)."""
     if isinstance(o, dict):
         if depth >= 4:
             return "{…}"
@@ -240,7 +217,6 @@ def shape(o, depth=0):
 
 
 def available(user_data=None):
-    """Wallets that are installed and have a findable vault."""
     out = []
     for w in EXT_IDS:
         with contextlib.suppress(Exception):

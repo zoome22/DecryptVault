@@ -31,7 +31,6 @@ PYTHON = sys.executable
 SOURCE_LEDGER = BASE / "out" / "log" / "mcp_source_evidence.jsonl"
 DEFAULT_PASSWORD_FILE = "secrets/pw.txt"
 
-# Text the LLM sees is English unless DV_LANG=ko.
 EN = SP.EN
 
 
@@ -63,7 +62,6 @@ INSTRUCTIONS = _INSTRUCTIONS_EN if EN else _INSTRUCTIONS_KO
 
 mcp = MCPServer("jelly-wallet-analyzer", instructions=INSTRUCTIONS)
 
-# Tool docstrings are the English descriptions. DV_LANG=ko uses these.
 _KO_DESC = {
     "extract_subgraph": """
     Jelly 콜그래프 JSON 에서 암호(KDF·복호화·vault) 관련 서브그래프와 증거 패키지를 만들고,
@@ -228,7 +226,6 @@ def _slug(text: Any) -> str:
 
 
 def _callgraph_name(jelly: str) -> str:
-    """jelly/<ext>/callgraph/<ctx>.callgraph.json -> <ext>_<ctx>, otherwise <dir>_<file>."""
     p = Path(jelly)
     owner = p.parent.parent if p.parent.name == "callgraph" else p.parent
     name = f"{owner.name}_{p.name.split('.')[0]}".strip("_")
@@ -385,7 +382,6 @@ def codify(llm_json: str, func_id: str, selection_response: str = "", decryptor_
     if cand is None:
         return err
     if selection_response.strip():
-        # an answer to the stage-2 prompt that run_decrypt issued last
         last = SL.latest_prompt(str(pkg_path))
         stage2 = bool(last) and last.get("version") == SP.VERSION_STAGE2
         sel_rec = SL.record_response(str(pkg_path), str(func_id), selection_response,
@@ -466,7 +462,6 @@ def _decrypt_next_step(res: dict) -> dict:
                     "tell_user": _L(
                         "중간 인덱스까지 복호화됐고, 가리키는 실제 vault 레코드를 2단계로 새로 선택·분석해 한 단계 더 복호화하는 중이라고 알리세요.",
                         "Tell them an index record was decrypted and stage 2 is next.")}
-        # ask before the LLM reads plaintext
         if res.get("needs_user_review"):
             q = res["needs_user_review"].get("question", _L(
                 "복호화된 값에서 니모닉을 찾지 못했습니다. 이 값을 열어봐도 될까요?",
@@ -577,7 +572,6 @@ def run_decrypt(
 
 
 def _ground_functions(result: dict, pkg: dict[str, Any]) -> tuple[set[str], set[str], set[str]]:
-    """(looked up, source matches package, declared)"""
     jelly_abs, src_abs = _abs(result["inputs"]["jelly"]), _abs(result["inputs"]["src_dir"])
     by_ledger = {str(r.get("func_id")) for r in SL.read_jsonl(SOURCE_LEDGER)
                  if r.get("jelly") == jelly_abs and r.get("src_dir") == src_abs}
@@ -633,7 +627,6 @@ def _assign_run_key(result: dict, pkg_abs: str, func: str, output_prefix: str) -
     key = _slug(result.get("wallet_key") or result["title"].split()[0])
     if not key:
         raise ValueError("wallet_key must contain an alphanumeric character")
-    # reruns get a _n suffix so earlier outputs survive
     n = CF.run_index(pkg_abs, func)
     if n > 1:
         key = f"{key}_{n}"
@@ -662,7 +655,7 @@ def _apply_grounding(result: dict, pkg: dict[str, Any], func: str) -> None:
 def _attach_algorithm(result: dict, pkg: dict[str, Any]) -> None:
     try:
         algo = for_flow(result, BASE, pkg=pkg)
-    except Exception as e:  # the artifact is still useful without it
+    except Exception as e:
         algo, result["algorithm_error"] = [], str(e)
     if algo:
         result["algorithm"] = algo

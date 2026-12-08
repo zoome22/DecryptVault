@@ -1,3 +1,3 @@
 [tool.ruff]
 line-length = 120
-extend-exclude = ["repro/decryptors", "_archive_prior_runs", "_backup_*", "paper_bundle_*", "final_run_en", "trust_stage2_rerun_1207", "jelly", "out"]
+extend-exclude = ["_archive_prior_runs", "_backup_*", "paper_bundle_*", "final_run_en", "trust_stage2_rerun_1207", "jelly", "out"]

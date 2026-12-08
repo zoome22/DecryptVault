@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-"""Render a verified decrypt flow as HTML: a stage graph plus tabs for summary and algorithm, LLM reasoning and code.
-The PNG is a capture of the same page with ?paper=1[&lang=ko].
-"""
 from __future__ import annotations
 
 import argparse
@@ -18,7 +15,6 @@ from subgraph import get_source, load_inputs
 
 BASE = Path(__file__).resolve().parents[2]
 
-# Colors and shapes match the subgraph legend.
 ROLE_COLORS = {"storage": "#2980b9", "intermediate": "#3d4260", "key_derivation": "#e67e22",
                "decrypt": "#e74c3c", "plaintext": "#8e44ad"}
 ROLE_SHAPES = {"storage": "diamond", "intermediate": "square", "key_derivation": "hexagon",
@@ -29,13 +25,11 @@ _KIND_ROLE = {"storage": "storage", "kdf": "key_derivation", "decrypt": "decrypt
 
 
 def subrole(kind: str, is_last: bool) -> str:
-    """Stage kind to subgraph role. verify maps to plaintext only on the last stage."""
     if kind == "verify":
         return "plaintext" if is_last else "intermediate"
     return _KIND_ROLE.get(kind, "intermediate")
 
 
-# Only display labels switch between ko and en. intermediate is the metadata parsing step, shown as 'parse'.
 ROLE_EN = {"intermediate": "parse", "key_derivation": "key derivation"}
 ROLE_KO = {"storage": "저장소", "intermediate": "파싱", "verify": "검증", "key_derivation": "키 유도",
            "decrypt": "복호화", "plaintext": "평문"}
@@ -80,7 +74,6 @@ I18N = {
     "selectPrompt": {"en": "Select a function node", "ko": "함수 노드를 선택하세요"},
 }
 
-# Excluded parts are left out of the HTML entirely, not just hidden.
 EXCLUDABLE = {
     "algorithm": "요약·알고리즘 탭(수식형 알고리즘·단계·저장소 줄)과 PNG 의 알고리즘",
     "reasoning": "LLM 추론 탭(선택 응답 원문 포함)",
@@ -94,7 +87,6 @@ EXCLUDABLE = {
 
 
 def parse_exclude(value) -> list[str]:
-    """'a,b' string or list to a checked exclude list. Unknown names raise ValueError."""
     items = value.split(",") if isinstance(value, str) else list(value or [])
     out = [str(x).strip() for x in items if str(x).strip()]
     bad = [x for x in out if x not in EXCLUDABLE]
@@ -105,7 +97,6 @@ def parse_exclude(value) -> list[str]:
 
 @functools.lru_cache(maxsize=None)
 def beautify(code):
-    """Pretty-print with jsbeautifier if installed, else return code as is."""
     try:
         import jsbeautifier
     except Exception:
@@ -121,7 +112,6 @@ def beautify(code):
 
 
 def source_facts(code):
-    """Dataflow hints from source: parameters, storage calls, keys and fields."""
     code = code or ""
     relevant = re.compile(r"storage|vault|encrypt|decrypt|cipher|secret|seed|mnemonic|"
                           r"password|salt|nonce|iv|kdf|key|data", re.I)
@@ -165,7 +155,6 @@ def _entry_text(entry):
 
 
 def _function_end(text, brace):
-    """Index just past the '}' matching the '{' at text[brace]. Braces inside strings are skipped."""
     depth = 0
     quote = None
     esc = False
@@ -191,7 +180,6 @@ def _function_end(text, brace):
 
 
 def original_sources(flow, function_ids, symbols):
-    """Recover sources from the original Jelly locations, not the compact LLM package."""
     data, sources = _flow_inputs(flow)
     source_texts = [_entry_text(x) for x in sources.values()]
     out = {}
@@ -215,7 +203,6 @@ def original_sources(flow, function_ids, symbols):
             pretty = beautify(get_source(loc, sources))
             out[str(fid)] = {"code": pretty, "file": loc, "role": "소스 근거 함수",
                              "resolved_facts": resolved_constants(pretty)}
-    # Symbols without a Jelly function id, e.g. $m4_M1, are cut out by brace matching.
     files = data.get("files", [])
     for symbol in symbols:
         for idx, source_entry in sources.items():
@@ -237,7 +224,6 @@ def original_sources(flow, function_ids, symbols):
 
 
 def resolve_decryptor(flow):
-    """Decryptor source file, from decryptor_path or a decryptor of the form 'path :: fn(args)'."""
     cands = [flow.get("decryptor_path") or "", str(flow.get("decryptor") or "").split("::", 1)[0]]
     for raw in cands:
         raw = raw.strip()
@@ -251,7 +237,6 @@ def resolve_decryptor(flow):
 
 
 def storage_access(flow, inventory):
-    """Storage backend, key and fields read. Uses the stage's store if set, else builds what it can."""
     stage = next((s for s in flow.get("stages", []) if s.get("kind") == "storage"), {})
     text = f"{stage.get('title', '')} {stage.get('subtitle', '')}".lower()
     if "indexeddb" in text:
@@ -293,8 +278,6 @@ def graph_data(flow):
     nodes = []
     stages = [s for s in flow["stages"] if s.get("kind") != "codify"]
     for si, s in enumerate(stages):
-        # Multi-round vaults repeat the same function across round columns, so don't dedupe by function id.
-        # One card per stage, anchored on its functions, else its first symbol, else runtime evidence.
         syms = [str(x) for x in s.get("symbols", [])]
         fns = [str(x) for x in s.get("functions", [])]
         if fns:
@@ -333,7 +316,6 @@ def graph_data(flow):
     stage_count = len(stages)
     for nd in nodes:
         nd["subrole"] = subrole(nd["kind"], nd["stage"] == stage_count - 1)
-        # A verify stage that isn't last gets intermediate colors but keeps the verify column label.
         nd["labelRole"] = "verify" if nd["kind"] == "verify" and nd["subrole"] == "intermediate" else nd["subrole"]
     edges = [{"source": a["id"], "target": b["id"]} for a, b in zip(nodes, nodes[1:])]
     return {"nodes": nodes, "edges": edges, "stageCount": stage_count}
@@ -362,7 +344,6 @@ def render(wallet, flow, target, exclude=()):
                  for fid, info in all_sources.items()]
     store = storage_access(flow, inventory)
     steps = algorithm_steps(flow)
-    # Use the algorithm export stored in the flow. Regenerate with the same generator only if it's missing.
     algo = flow.get("algorithm") or []
     if not algo:
         try:
@@ -379,12 +360,9 @@ def render(wallet, flow, target, exclude=()):
         + f"\n\n{info['code']}" for fid, info in all_sources.items())
 
     raw_title = flow.get("title", wallet) or wallet
-    # Strip 'verified ...', 'decrypt flow' or '복호화 ...' to leave the wallet name. The viewer adds its own suffix.
     name = re.split(r"\s+(?:verified\b|decrypt(?:ion)?\s+flow\b|복호화)", raw_title, maxsplit=1,
                     flags=re.I)[0].strip() or raw_title
 
-    # Excluded parts are also removed from the raw flow in the payload. storage stays; the graph's storage
-    # node uses it.
     if exclude & {"algorithm", "reasoning", "selection_response"}:
         flow["llm_analysis"] = dict(flow.get("llm_analysis") or {})
         flow["selection_record"] = dict(flow.get("selection_record") or {})
@@ -433,7 +411,6 @@ def render(wallet, flow, target, exclude=()):
 
 
 def render_png(html_path, lang="en"):
-    """Paper-ready PNG via a headless Chromium-based browser capture."""
     candidates = [shutil.which("chrome"), shutil.which("google-chrome"), shutil.which("chromium"),
                   shutil.which("msedge"), r"C:\Program Files\Google\Chrome\Application\chrome.exe",
                   r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
@@ -716,14 +693,14 @@ if(PAPER){const sw=document.documentElement.scrollWidth;if(sw>innerWidth)documen
 
 
 def main():
-    ap = argparse.ArgumentParser(description="검증된 복호화 흐름(*.verified.json)을 HTML·PNG 로 렌더링")
-    ap.add_argument("wallets", nargs="*", help="여러 흐름을 담은 입력에서 그릴 키 (기본 전부)")
-    ap.add_argument("--input", required=True, help="*.verified.json 또는 {flows: {...}} 묶음")
+    ap = argparse.ArgumentParser(description="Render verified flows as HTML and PNG")
+    ap.add_argument("wallets", nargs="*", help="keys to render from a multi-flow input; default all")
+    ap.add_argument("--input", required=True, help="a .verified.json file or a {flows: ...} bundle")
     ap.add_argument("--out-dir", default=str(BASE / "out" / "llm_output" / "decrypt_flow"))
-    ap.add_argument("--no-png", action="store_true", help="PNG 생성 생략")
-    ap.add_argument("--langs", default="en,ko", help="PNG 언어(쉼표구분, 예: en,ko 또는 en)")
+    ap.add_argument("--no-png", action="store_true", help="skip the PNG")
+    ap.add_argument("--langs", default="en,ko", help="PNG languages, comma separated")
     ap.add_argument("--exclude", default="",
-                    help="결과물에서 뺄 부분(쉼표구분). 기본은 모두 생성. 가능: " + ", ".join(EXCLUDABLE))
+                    help="parts to leave out, comma separated: " + ", ".join(EXCLUDABLE))
     a = ap.parse_args()
     try:
         exclude = parse_exclude(a.exclude)

@@ -1,31 +1,26 @@
-# 대용량 입력 (별도 전송: jelly.7z)
-# jelly.7z 를 레포 루트에 풀면 생긴다(~488MB).
+# Jelly inputs and archives are shared separately
 jelly/
+*.7z
+*.zip
+*.tar
+*.tar.gz
+*.tar.xz
+*.gz
+*.xz
+*.rar
 
-# 파이프라인 산출물 (전부 재생성 가능)
 out/
 *.callgraph.json
 jelly_result.json
 subgraph_llm.json
 
-# 압축본 (별도 전송용, 레포 제외)
-*.7z
-*.zip
-*.tar
-*.tar.gz
-*.gz
-*.rar
-
-# 전달 vault 번들 (실제 암호화 지갑 포함 — 절대 커밋 금지)
+# real vaults, passwords and plaintext
 vault_transfer/
 vault/
-
-# 비밀번호·복호화 평문 (어느 폴더든)
 **/secrets/*
 !/secrets/pw.txt.example
 **/output.*.txt
 
-# 임시/캐시
 __pycache__/
 *.pyc
 *.pyo
@@ -35,18 +30,15 @@ __pycache__/
 *.html
 !src/subgraph/subgraph_template.html
 
-# 로컬 설정
 .mcp.json
 .vscode/
 .idea/
 .ruff_cache/
 
-# 날짜별 로컬 백업/번들 (재생성 가능·평문 포함 가능 — 커밋 금지)
+# local runs and backups
 out_prev_*/
 paper_bundle_*/
 .codex/
-
-# 로컬 연구·백업 자료 (배포 제외)
 _archive_prior_runs/
 _backup_*/
 final_run_en/

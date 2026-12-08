@@ -1,5 +1,3 @@
-"""Crypto recipe pieces from node sources: KDF params, cipher, vault fields. Also follows key chains."""
-
 import re
 
 from .roles import DECRYPT_PRIMS
@@ -28,7 +26,6 @@ PARAM_PATTERNS = {
         r'(SHA-?\d+)',
     ],
     "N": [
-        # scrypt cost is often written as a power of two: 2 ** 14, 1 << 14
         r'\bN\b[\s]*[:=][\s]*(\d+(?:\s*(?:\*\*|<<)\s*\d+)?)',
         r'"n"[\s]*:[\s]*([\d]+)',
     ],
@@ -44,7 +41,7 @@ PARAM_PATTERNS = {
         r'keylen[\s]*[:=][\s]*([\d]+)',
     ],
     "key_slice": [
-        r'\.slice\((\d{2,}),\s*(\d+)\)',   # offset >= 10 only
+        r'\.slice\((\d{2,}),\s*(\d+)\)',
         r'\.subarray\((\d{2,}),\s*(\d+)\)',
     ],
 }
@@ -54,7 +51,6 @@ _POW_EXPR_RE = re.compile(r'(\d+)\s*(\*\*|<<)\s*(\d+)')
 
 
 def _eval_pow_expr(v):
-    """Evaluate an integer power like '2 ** 12' or '1 << 14'. Other values pass through."""
     m = _POW_EXPR_RE.fullmatch(v.strip()) if isinstance(v, str) else None
     if not m:
         return v
@@ -76,7 +72,6 @@ def extract_params_from_source(source):
     return result
 
 
-# "runtime" provenance: crypto params read as properties, like es.n or y.crypto.ciphertext.
 # hash is left out; it collides with .hash() calls.
 _PARAM_VOCAB = (
     "iterations", "iter", "rounds", "salt", "dklen", "keylen", "keylength",
@@ -88,22 +83,17 @@ _RUNTIME_PARAM_RE = re.compile(
 )
 
 
-# recipe pieces: cipher, KDF name, vault field paths, iv/salt lengths, MAC
 _CIPHER_LITERAL_RE = re.compile(r'["\'](aes-\d{3}-(?:gcm|ctr|cbc|ccm))["\']', re.I)
 _CIPHER_WEBCRYPTO_RE = re.compile(r'name\s*:\s*["\'](aes-(?:gcm|ctr|cbc))["\']', re.I)
 _CIPHER_NODE_RE = re.compile(r'createDecipher(?:iv)?\(\s*["\']([a-z0-9-]+)["\']', re.I)
 _KDF_NAME_RE = re.compile(r'["\'](scrypt|pbkdf2|argon2(?:id|i|d)?)["\']', re.I)
 _SECRETBOX_RE = re.compile(r'(secretbox(?:_open)?|xsalsa20poly1305|crypto_secretbox)', re.I)
-# slash key paths like "crypto/cipherparams/iv". 2 to 4 segments only, to cut URL false positives.
 _VAULT_FIELD_RE = re.compile(r'["\']([a-z][a-z0-9_]*(?:/[a-z0-9_]+){1,3})["\']')
-# getRandomValues(new Uint8Array(16)) / randomBytes(32)
 _RANDLEN_RE = re.compile(r'(?:Uint8Array|randomBytes)\(\s*(\d{1,3})\s*\)')
 _MAC_RE = re.compile(r'(keccak256|keccak_?256|sha3_?256|createHmac|hmac|timingSafeEqual|poly1305)', re.I)
 
 
 def extract_crypto_recipe(source):
-    """Recipe pieces in a node's source as [{name, provenance, value}].
-    provenance: cipher, kdf, vault_field, mac, or byte_length for iv/salt/nonce sizes."""
     out = []
     seen = set()
 
@@ -122,7 +112,6 @@ def extract_crypto_recipe(source):
     if _SECRETBOX_RE.search(source):
         put("cipher", "cipher", "xsalsa20-poly1305(secretbox)")
     for m in _VAULT_FIELD_RE.findall(source):
-        # only paths with a crypto keyword, to drop routes and URLs
         if any(h in m.lower() for h in (
             "crypto", "cipher", "kdf", "mac", "salt", "iv", "nonce",
             "ciphertext", "digest", "tag", "params",
@@ -140,8 +129,6 @@ def extract_crypto_recipe(source):
     return out
 
 
-# Minified bundles often pass algorithm names as module-scope constants: {name:a,iv:i}, .toString(n).
-# The regex catches the variable; _scope_const resolves its value lexically.
 _FREEVAR_CIPHER_RE = re.compile(r'(?:name|algorithm)\s*:\s*([A-Za-z_$][\w$]*)')
 _FREEVAR_ENCODING_RE = re.compile(
     r'(?:\.toString\(|TextDecoder\s*\(|TextEncoder\s*\()\s*([A-Za-z_$][\w$]*)\s*[),]'
@@ -154,14 +141,10 @@ _CIPHER_ALG_VALUES = {
 }
 _ENCODING_VALUES = {"utf-8", "utf8", "hex", "base64", "latin1", "ascii", "binary"}
 
-# Max source length for param extraction. Decrypt, KDF and MAC routines run up to a few thousand
-# chars; in module wrappers of hundreds of thousands, one-letter props get misread as params.
 _MAX_RECIPE_SOURCE_LEN = 8000
 
 
 def resolve_freevar_recipe(fid, source, jelly, sources, range_index, cache):
-    """[(name, 'scope-const', value)] for cipher and encoding names passed as free variables.
-    Only known algorithm or encoding names are kept."""
     out = []
     seen = set()
 
@@ -188,8 +171,6 @@ def resolve_freevar_recipe(fid, source, jelly, sources, range_index, cache):
     return out
 
 
-# Same for free variables in KDF param slots, as in iterations:r with const r=3e5.
-# Standard names from RFC 8018, RFC 7914 and WebCrypto only; numeric values only.
 _FREEVAR_KDFPARAM_RE = re.compile(
     r'(?<![\w$.])(iterations|N|r|p|c|dkLen|dklen|keylen)\s*:\s*([A-Za-z_$][\w$]*)(?![\w$]|\s*[.(\[])'
 )
@@ -198,7 +179,6 @@ _KDFPARAM_KEY = {"iterations": "iterations", "c": "iterations", "N": "N", "r": "
 
 
 def resolve_freevar_kdf_params(fid, source, jelly, sources, range_index, cache):
-    """[(name, 'scope-const', number)] for free variables in KDF param slots."""
     out, seen = [], set()
     for m in _FREEVAR_KDFPARAM_RE.finditer(source):
         key, var = _KDFPARAM_KEY[m.group(1)], m.group(2)
@@ -215,9 +195,6 @@ def resolve_freevar_kdf_params(fid, source, jelly, sources, range_index, cache):
     return out
 
 
-# KDF params passed as static property constants, as in hmacSha512(p,d,X.DEFAULT_ITERATIONS) with
-# X.DEFAULT_ITERATIONS=2e4. Taken only when PROP contains a standard param name and all assignments
-# within _STATIC_PROP_WINDOW chars of the function agree on one value.
 _STATIC_PROP_REF_RE = re.compile(
     r'(?<![\w$.])([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)(?![\w$]|\s*\(|\s*=(?!=))')
 _STATIC_PROP_KEYS = (("iterations", "iterations"), ("dklen", "dklen"), ("keylen", "dklen"))
@@ -235,7 +212,6 @@ def _static_prop_param_key(prop):
 
 
 def resolve_static_prop_kdf_params(fid, source, jelly, sources):
-    """[(name, 'scope-const', number)] for KDF params passed as Obj.PROP, from nearby static assignments."""
     loc = parse_func_location(jelly.get("functions", {}).get(str(fid), ""))
     if not loc or loc["file_idx"] not in sources:
         return []
@@ -269,7 +245,6 @@ def resolve_static_prop_kdf_params(fid, source, jelly, sources):
     return out
 
 
-# Max call-direction hops when following delegation from a decrypt candidate. Matches BFS max_depth.
 DELEGATION_MAX_HOPS = 4
 
 
@@ -283,20 +258,14 @@ def _func_head_name(src):
     return m.group(1) if m and m.group(1) not in ("function", "async") else None
 
 
-# Key chain: if the return path of `x = await f(…)` reaches a decrypt function, x is plaintext from an
-# earlier stage of a multi-stage vault. Depth is twice the delegation hops so one storage-side and one
-# decrypt-side delegation both fit.
 _KEY_CHAIN_DEPTH = 2 * DELEGATION_MAX_HOPS
 _ASSIGN_CALL_RE = re.compile(
     r'(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+|yield\s+)?(?:[\w$]+\.)*([A-Za-z_$][\w$]*)\s*\(')
-# arrow function expression body: `(…) => expr` / `x => expr`
 _ARROW_EXPR_BODY_RE = re.compile(r'^\s*(?:async\s*)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>\s*(?!\{)(.{1,300})',
                                   re.S)
 
 
 def _returned_decrypt_path(fid, jelly, sources, callee_of, cache, depth, seen):
-    """[fid, …, decrypt function] if fid returns decrypt output, else None.
-    Follows calls in return expressions and anonymous callbacks until a DECRYPT_PRIMS hit."""
     if fid in seen:
         return None
     seen.add(fid)
@@ -328,7 +297,6 @@ def _returned_decrypt_path(fid, jelly, sources, callee_of, cache, depth, seen):
 
 
 def trace_decrypted_inputs(fid, jelly, sources, callee_of, cache):
-    """Variables in decrypt function fid that hold another decrypt's output: [(var, call name, path)]."""
     src = _func_source_cached(fid, jelly, sources, cache)
     if not callee_of or not src or len(src) > _MAX_RECIPE_SOURCE_LEN:
         return []
@@ -347,7 +315,6 @@ def trace_decrypted_inputs(fid, jelly, sources, callee_of, cache):
 
 
 def build_param_map(subgraph_nodes, jelly, sources, call_site_map=None):
-    """Per node: {"params": literal params from source, "traced": back-traced call site argument values}."""
     node_map = {n["id"]: n for n in subgraph_nodes}
     result   = {}
     call_site_map = call_site_map or {"by_callee": {}, "by_edge": {}}

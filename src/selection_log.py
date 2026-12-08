@@ -1,8 +1,3 @@
-"""Ledger of selection prompts, saved as out/log/selection_prompts/<sha12>.txt, and raw LLM responses
-in selection_responses.jsonl.
-
-Responses are stored verbatim; values read from them go in parsed.
-"""
 from __future__ import annotations
 
 import contextlib
@@ -39,7 +34,6 @@ def append_jsonl(path: Path, rec: dict) -> None:
 
 
 def read_jsonl(path: Path) -> list[dict]:
-    """Skips malformed lines."""
     if not path.exists():
         return []
     out = []
@@ -62,26 +56,22 @@ def _latest(rtype: str, llm_json: str, func_id: str | None = None,
 
 
 def parse(response: str) -> dict[str, str | None]:
-    """select=/kdf=/cipher= lines from the response; the last one wins, None if absent."""
     found: dict[str, str | None] = {"select": None, "kdf": None, "cipher": None}
     for key, val in _FIELD.findall(response or ""):
         val = val.strip().strip("`<>")
-        if key.lower() == "select":  # also accept 'select=func 16019'
+        if key.lower() == "select":
             val = re.sub(r"^func\s*", "", val, flags=re.I).strip()
         found[key.lower()] = val or None
     return found
 
 
-# Analysis line: starts with a stage symbol and ends with {func a, b}. Rounds are written ②-2.
 _STAGE = re.compile(r"^\s*([①②③④⑤⑥⑦⑧])(?:\s*-\s*(\d+))?\s*[^\n]*$", re.M)
 _FUNCS = re.compile(r"\{\s*func\s*([^}]*)\}", re.I)
-# ①~④ are stage 1, the outer vault; ⑤~⑧ are stage 2, the inner record. Same role order.
 SLOT_KIND = {"①": "storage", "②": "kdf", "③": "decrypt", "④": "verify",
              "⑤": "storage", "⑥": "kdf", "⑦": "decrypt", "⑧": "verify"}
 
 
 def parse_stages(response: str, known_ids: set | None = None) -> dict[str, Any]:
-    """Parse analysis lines into stages. Format problems and ids outside known_ids go to issues."""
     stages, issues = [], []
     for m in _STAGE.finditer(response or ""):
         line = m.group(0).strip()
@@ -91,7 +81,6 @@ def parse_stages(response: str, known_ids: set | None = None) -> dict[str, Any]:
         funcs = [f for x in raw if x.strip() and (f := x.strip().lstrip("func").strip())]
         text = _FUNCS.sub("", line).strip()
         body = re.sub(r"^[①②③④⑤⑥⑦⑧](?:\s*-\s*\d+)?\s*", "", text)
-        # status is an English token whatever the response language.
         after = body.split(":", 1)[-1]
         head = after.strip()
         if "미확인" in after[:12] or "unconfirmed" in after[:16].lower():
@@ -115,7 +104,6 @@ def parse_stages(response: str, known_ids: set | None = None) -> dict[str, Any]:
 
 
 def record_prompt(llm_json: str, prompt: str, version: str, source: str) -> dict[str, Any]:
-    """Save the full prompt under its sha and append a 'prompt' entry to the ledger."""
     sha = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
     PROMPT_DIR.mkdir(parents=True, exist_ok=True)
     path = PROMPT_DIR / f"{sha[:12]}.txt"
@@ -130,10 +118,6 @@ def record_prompt(llm_json: str, prompt: str, version: str, source: str) -> dict
 def record_response(llm_json: str, func_id: str, response: str, *, source: str,
                     model: str = "", pkg: dict | None = None,
                     version: str | None = None) -> dict[str, Any]:
-    """Append the raw response to the ledger. ValueError if select= differs from func_id.
-
-    With version, links to the latest prompt of that version so stage 1 and stage 2 prompts don't mix.
-    """
     text = response if isinstance(response, str) else str(response)
     if not text.strip():
         raise ValueError("selection_response is empty" if EN else "selection_response 가 비었습니다")

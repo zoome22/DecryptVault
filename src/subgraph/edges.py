@@ -1,5 +1,3 @@
-"""Recover name-wrapper, callback-argument and DI-injection edges; build the call site map."""
-
 import bisect
 import re
 from collections import defaultdict
@@ -17,14 +15,7 @@ from .sources import (
 )
 from .trace import extract_call_args, get_callsite_snippet
 
-# Calls Jelly misses, recovered from source syntax. Edges Jelly already has are skipped.
-#
-#   name wrapper    esbuild's H = (a, b) => D(a, "name", {…}), with D = Object.defineProperty, returns
-#                   its first argument, so after V = H(<function literal>, "…"), V(…) calls that literal.
-#                   Jelly doesn't follow defineProperty's return value. Linked only when V is assigned
-#                   once in the file and never rebound.
-#   callback arg    A caller-less function literal passed to a call, as in f(…, x => …), gets an edge
-#                   from the function making that call.
+# Calls Jelly misses, recovered from source syntax.
 
 _NAME_HELPER_RE = re.compile(
     r'(?<![\w$.])(' + _JS_ID + r')\s*=\s*\(\s*(' + _JS_ID + r')\s*,\s*' + _JS_ID
@@ -34,13 +25,11 @@ _CALLBACK_HEAD_RE = re.compile(
 _NOT_CALLEE = {"if", "for", "while", "switch", "catch", "function", "return", "typeof",
                "await", "yield", "new", "in", "of", "do", "else", "case", "void", "delete"}
 _PARAM_LIST_RE = re.compile(r'\(([^()]{0,300})\)\s*(?:=>|\{)')
-_CALLBACK_BACKSCAN = 4000   # max chars to scan back from a callback for the opening paren
+_CALLBACK_BACKSCAN = 4000
 _BRACKET_RE = re.compile(r'[()\[\]{}]')
 
 
 class _NewEdgeSink:
-    """New edges and their call site records. Skips edges Jelly has or that were already added."""
-
     def __init__(self, rc, callee_of):
         self.rc, self.callee_of = rc, callee_of
         self.edges, self.records = set(), []
@@ -60,7 +49,6 @@ class _NewEdgeSink:
 
 
 def _name_helpers(text):
-    """Names H where H = (a, b) => D(a, "name", …) and D = Object.defineProperty."""
     helpers = set()
     for m in _NAME_HELPER_RE.finditer(text):
         if re.search(r'(?<![\w$.])' + re.escape(m.group(3)) + r'\s*=\s*Object\.defineProperty\b', text):
@@ -69,7 +57,6 @@ def _name_helpers(text):
 
 
 def _helper_bound_names(fidx, text, helpers, fid_starting_at):
-    """V -> {fid} from V = H(<function literal>, …). Only names bound to exactly one function."""
     hx = "|".join(re.escape(h) for h in sorted(helpers, key=len, reverse=True))
     bound = defaultdict(set)
     for m in re.finditer(r'(?<![\w$.])(' + _JS_ID + r')\s*=\s*(?:' + hx + r')\(\s*', text):
@@ -81,8 +68,6 @@ def _helper_bound_names(fidx, text, helpers, fid_starting_at):
 
 
 def _bound_name_usage(text, bound):
-    """(n_assign, calls, rebound) for the bound names in one pass. Rebound means redeclared as a
-    function or parameter."""
     n_assign, calls, rebound = defaultdict(int), defaultdict(list), set()
     for m in re.finditer(r'(?<![\w$.])(' + _JS_ID + r')\s*(=(?![=>])|\()', text):
         name = m.group(1)
@@ -103,7 +88,6 @@ def _bound_name_usage(text, bound):
 
 
 def _name_wrapper_edges(fidx, text, sink, fid_starting_at, enclosing):
-    """Edge from the function enclosing V(…) to the literal bound to V. Returns the file's helper names."""
     helpers = _name_helpers(text)
     if not helpers:
         return helpers
@@ -121,8 +105,6 @@ def _name_wrapper_edges(fidx, text, sink, fid_starting_at, enclosing):
 
 
 def _argument_list_open(text, s, j):
-    """Offset of the '(' opening the argument list that holds the callback at s, or -1. j is the
-    previous non-space char. Walks bracket positions backwards; a per-char loop is slow on big bundles."""
     if text[j] == "(":
         return j
     depth, k = 0, -1
@@ -140,8 +122,6 @@ def _argument_list_open(text, s, j):
 
 
 def _callee_before(text, k, helpers):
-    """(name, offset) of the callee before the '(' at k, or of the ')' or ']' for a non-identifier
-    callee. None if it's not a call we link."""
     e = k - 1
     while e >= 0 and text[e].isspace():
         e -= 1
@@ -160,7 +140,6 @@ def _callee_before(text, k, helpers):
 
 
 def _callback_argument_edges(functions, caller_of, texts, off_of, enclosing, helpers_by_file, sink):
-    """Caller-less function literal passed as an argument: edge from the function making the call."""
     for fid, loc_str in functions.items():
         fid = str(fid)
         if caller_of.get(fid):
@@ -189,7 +168,6 @@ def _callback_argument_edges(functions, caller_of, texts, off_of, enclosing, hel
 
 
 def build_helper_callback_edges(jelly, sources, caller_of, callee_of):
-    """Name-wrapper and callback-argument edges. Returns (edge set, records)."""
     functions = jelly.get("functions", {})
     range_index = _build_function_range_index(jelly)
     fn_index = _function_start_index(jelly)
@@ -206,9 +184,6 @@ def build_helper_callback_edges(jelly, sources, caller_of, callee_of):
     return sink.edges, sink.records
 
 
-# DI property injection: the decorator call H([inject(Svc)], Target.prototype, "prop", 2) puts a Svc
-# instance on this.prop at runtime, which Jelly misses. this.prop.m(…) is linked to Svc.m only when
-# Svc resolves to a class with method m. Token and constructor injection are not handled.
 _DI_PROP_DECL_RE = re.compile(
     r'\(\[([^\[\]]{1,300})\]\s*,\s*(' + _JS_ID + r')\.prototype\s*,\s*"(' + _JS_ID + r')"\s*,'
     r'\s*(?:\d+|void 0|null|undefined)\s*\)')
@@ -222,18 +197,15 @@ _DI_CLASS_BODY_LIMIT = 2_000_000
 
 
 def _balanced_close(text, open_idx, limit):
-    """Offset of the '}' matching the '{' at open_idx, or None."""
     body = _balanced_body(text, open_idx, limit=limit)
     return None if body is None else open_idx + 1 + len(body)
 
 
 class _DIClassIndex:
-    """Per-file class definitions, body spans and top-level methods as name -> Jelly fid."""
-
     def __init__(self, fidx, text, fn_index, rc, off_of):
         self.fidx, self.text = fidx, text
         self.fn_index, self.rc, self.off_of = fn_index, rc, off_of
-        self.class_defs = defaultdict(list)          # name -> [offset of opening '{']
+        self.class_defs = defaultdict(list)
         for m in _DI_CLASS_DEF_RE.finditer(text):
             self.class_defs[m.group(1) or m.group(2)].append(m.end() - 1)
         self._span_cache, self._method_cache = {}, {}
@@ -252,7 +224,6 @@ class _DIClassIndex:
         return None if preceding_only or not opens else min(opens, key=lambda o: abs(o - at))
 
     def class_methods(self, open_idx):
-        """Top-level method name -> Jelly fid for the class body."""
         if open_idx in self._method_cache:
             return self._method_cache[open_idx]
         fidx, text = self.fidx, self.text
@@ -266,7 +237,6 @@ class _DIClassIndex:
             top_end = -1
             for srow, scol, erow, ecol, fid in items[lo:hi]:
                 s_off, e_off = self.off_of(fidx, srow, scol), self.off_of(fidx, erow, ecol)
-                # Skip nested functions. Jelly end columns are exclusive, so adjacent methods have end == start.
                 if s_off < top_end:
                     continue
                 top_end = e_off
@@ -278,7 +248,6 @@ class _DIClassIndex:
 
 
 def _di_file_edges(fidx, text, decls, classes, enclosing, sink):
-    """For each injection decl, link this.prop.m(…) in the target class body to Svc's method m."""
     for d in decls:
         target, prop = d.group(2), d.group(3)
         t_open = classes.pick_def(target, d.start(), preceding_only=True)
@@ -300,7 +269,6 @@ def _di_file_edges(fidx, text, decls, classes, enclosing, sink):
 
 
 def build_di_injection_edges(jelly, sources, caller_of, callee_of):
-    """this.prop.m(…) -> Svc.m edges from DI property injection. Returns (edge set, records)."""
     range_index = _build_function_range_index(jelly)
     fn_index = _function_start_index(jelly)
     texts = _file_texts(sources, trailing_row=True)
@@ -336,7 +304,6 @@ def _callsite_code_and_args(location, sources, method_hint=None):
     return compact[:600], args
 
 
-# Output keeps 20 per callee, so stop early for hot callees.
 _MAX_SITES_PER_CALLEE = 40
 
 

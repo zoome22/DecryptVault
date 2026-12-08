@@ -1,5 +1,3 @@
-"""Graph JSON, HTML and the LLM evidence package."""
-
 import functools
 import json
 import os
@@ -8,7 +6,6 @@ from .flow import build_flow_summary, collect_evidence
 from .roles import GROUP_COLORS, ROLE_COLORS, classify_role_flags
 from .sources import format_location, get_source
 
-# Template tokens like __GRAPH_DATA__ are filled with str.replace, since format() would trip on JS braces.
 _TEMPLATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "subgraph_template.html")
 
 
@@ -18,7 +15,7 @@ def _html_template():
         return f.read()
 
 
-HTML_SOURCE_LIMIT = 20000   # max chars of node source in the HTML detail panel
+HTML_SOURCE_LIMIT = 20000
 
 
 def build_output(target_funcs, nodes, edges, roles, jelly, sources, edge_sites, param_map=None, make_html=True,
@@ -79,7 +76,6 @@ def build_output(target_funcs, nodes, edges, roles, jelly, sources, edge_sites, 
     if not make_html:
         return None, graph_data
 
-    # Wrapper nodes around a whole bundle can be several MB of source, so truncate for HTML.
     html_nodes = []
     for n in graph_data["nodes"]:
         src = n.get("source") or ""
@@ -106,7 +102,6 @@ def compact_source(src, limit=1200):
 
 
 def build_llm_payload(target_funcs, graph_data):
-    """All decrypt candidates are included, not just the top one."""
     flow = graph_data.get("flow_summary", {})
     nodes_by_id = {node["id"]: node for node in graph_data.get("nodes", [])}
     main_ids = flow.get("main_node_ids") or []
@@ -138,7 +133,6 @@ def build_llm_payload(target_funcs, graph_data):
         (edge.get("caller"), edge.get("callee")): edge
         for edge in graph_data.get("edges", [])
     }
-    # Edges carry only {caller, callee}; call sites go once into main_call_sites
     compact_edges = []
     compact_call_sites = {}
     for edge in main_edges:
@@ -150,7 +144,6 @@ def build_llm_payload(target_funcs, graph_data):
         sites = full.get("call_sites")
         if sites:
             compact_call_sites[f"{caller}->{callee}"] = sites
-    # Drop derivable fields such as missing_roles, paths and edges
     decrypt_candidates = [{
         "rank": candidate.get("rank"),
         "decrypt_function_id": candidate.get("decrypt_function_id"),

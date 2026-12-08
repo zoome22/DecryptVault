@@ -1,8 +1,3 @@
-"""Flow reconstruction prompt r4. The LLM moves the selection and analysis response into the
-result_json skeleton for export_verified_flow.
-
-No new evidence is given. Values the tool fills in, such as paths, are left out of the skeleton.
-"""
 from __future__ import annotations
 
 import json
@@ -99,7 +94,6 @@ TEMPLATE = _TEMPLATE_EN if EN else _TEMPLATE_KO
 
 
 def skeleton(*, func_id: str, llm_json: str, stages: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """result_json skeleton for the LLM to fill."""
     return {
         "title": "<wallet product name> decrypt flow" if EN else "<지갑 제품 이름> decrypt flow",
         "context": "<analyzed extension/script>" if EN else "<분석한 확장·스크립트>",
@@ -113,7 +107,6 @@ def skeleton(*, func_id: str, llm_json: str, stages: list[dict[str, Any]] | None
 
 
 def stages_draft(parsed: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """selection_log.parse_stages output → stage drafts with slot, kind and functions. Drops 'none' stages."""
     return [{"slot": f"{st.get('slot')}" + (f"-{st.get('round')}" if st.get("round", 1) > 1 else ""),
              "kind": st.get("kind"), "functions": list(st.get("functions") or []),
              "title": "", "title_ko": "", "subtitle": "", "evidence": ""}
@@ -128,14 +121,13 @@ def build_prompt(*, func_id: str, skel: dict[str, Any], response: str = "") -> s
 
 
 def algorithm_gaps(lines: list[str]) -> list[str]:
-    """Slots left as bare symbols in the algorithm because the name was not confirmed."""
     text = "\n".join(lines or [])
     gaps = []
     if "KDF(" in text:
         gaps.append("KDF name unconfirmed (KDF)" if EN else "키 유도 함수 이름 미확인(KDF)")
     if " Decrypt(" in text or "= Decrypt(" in text:
         gaps.append("cipher name unconfirmed (Decrypt)" if EN else "암호 이름 미확인(Decrypt)")
-    if re.search(r"(?<![A-Za-z])MAC\(", text):  # skip HMAC(
+    if re.search(r"(?<![A-Za-z])MAC\(", text):
         gaps.append("MAC hash name unconfirmed (MAC)" if EN else "MAC 해시 이름 미확인(MAC)")
     if "argmax" in text:
         gaps.append("key-derivation argument not found in the record or source was fixed by the "

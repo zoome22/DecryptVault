@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""Validate, register and run LLM-written code: decryptors define decrypt(record, password),
-extractors define extract(records, ext_id).
-
-The AST checks and reduced builtins are defense in depth, not a sandbox. They enforce an import
-allowlist and block I/O, dynamic execution and dunders. Plain exec can be escaped, so this assumes
-users run it only on their own vault with their own password.
-"""
 from __future__ import annotations
 
 import ast
@@ -18,11 +11,8 @@ from pathlib import Path
 from typing import Any, Iterable
 
 _BASE = Path(__file__).resolve().parents[2]
-# Generated code imports these names per the contract. The real modules are packages under src/.
 _PROVIDED = {"cryptolib": "decryptors.cryptolib", "extractorlib": "wallet_access.extractorlib"}
 
-# imports: modules allowed to import. inject: modules whose symbols become globals.
-# subdir: registration folder under out/.
 DECRYPTOR = {
     "func": "decrypt", "arity": 2,
     "imports": {"cryptolib", "json", "base64", "binascii", "struct", "hashlib"},
@@ -46,11 +36,10 @@ _FORBIDDEN_NAMES = {
 
 
 class ContractError(ValueError):
-    """Generated code failed the contract or safety checks."""
+    pass
 
 
 def _check_ast(code: str, spec: dict) -> list[str]:
-    """List of violations. Empty means it passed."""
     issues: list[str] = []
     try:
         tree = ast.parse(code)
@@ -126,13 +115,11 @@ def validate(code: str, spec: dict) -> dict[str, Any]:
 
 
 def registered_path(name: str, spec: dict) -> str:
-    """out/<subdir>/<sanitized name>.py. Shared by registration and lookup."""
     safe = "".join(ch if (ch.isalnum() or ch in "-_.") else "_" for ch in (name or spec["func"]))
     return str(_BASE / "out" / spec["subdir"] / f"{safe}.py")
 
 
 def register(code: str, name: str, spec: dict) -> dict[str, Any]:
-    """Save code only if it validates. Returns the validate result, plus path and name on success."""
     v = validate(code, spec)
     if not v["ok"]:
         return v
@@ -143,9 +130,6 @@ def register(code: str, name: str, spec: dict) -> dict[str, Any]:
 
 
 def load(code: str, spec: dict):
-    """Validate, exec in the reduced namespace and return the contract function.
-
-    The result is reused across password candidates."""
     v = validate(code, spec)
     if not v["ok"]:
         raise ContractError("; ".join(v["issues"]))
@@ -165,10 +149,7 @@ def run(code: str, args: tuple, spec: dict) -> Any:
     return load(code, spec)(*args)
 
 
-# Exception messages can contain the password or plaintext, e.g. ValueError from int(password).
-# Reports carry only what is fixed before execution: the exception class name, the line number and
-# text in the generated code, function names in the call chain below it, and a message only if it
-# equals a string constant in the generated code.
+# Exception messages can hold the password or plaintext, so reports carry only the class name and code positions.
 _REPORT_CODE_LINE = 200
 _REPORT_CHAIN = 3
 
@@ -182,10 +163,6 @@ def _code_strings(code: str) -> set[str]:
 
 
 def _public_type_name(exc: BaseException) -> str:
-    """Name of the first class in the MRO that its module exports under that name.
-
-    Classes built with type() at runtime can carry values in their names, so they are skipped in
-    favor of a base class."""
     for cls in type(exc).__mro__:
         mod = sys.modules.get(getattr(cls, "__module__", "") or "")
         if mod is not None and getattr(mod, cls.__name__, None) is cls and cls.__name__.isidentifier():
@@ -194,7 +171,6 @@ def _public_type_name(exc: BaseException) -> str:
 
 
 def failure_report(exc: BaseException, code: str, spec: dict) -> dict[str, Any]:
-    """Sanitized report of a generated code failure. Contains no runtime values."""
     gen = f"<generated_{spec['func']}>"
     frames = traceback.extract_tb(exc.__traceback__)
     idx = max((i for i, f in enumerate(frames) if f.filename == gen), default=None)
@@ -250,7 +226,6 @@ def _selftest() -> None:
     with contextlib.suppress(Exception):
         sys.stdout.reconfigure(encoding="utf-8")
 
-    # PBKDF2 + AES-GCM round trip on a synthetic record
     import base64 as _b64
     import os as _os
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # type: ignore
@@ -278,7 +253,6 @@ def _selftest() -> None:
         raise AssertionError("wrong password accepted")
     print("  [ok] decryptor: decrypts, rejects a wrong password")
 
-    # restricted import actually works
     imp_code = (
         "from cryptolib import from_b64, pbkdf2, aes_gcm_decrypt, find_records\n"
         "def decrypt(record, password):\n"

@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""Run a registered decryptor against a vault installed on this PC.
-
-Plaintext never goes into return values or logs; only a 12-char SHA-256 prefix is reported.
-Passwords are not stored, and decryptor stdout is swallowed.
-"""
 from __future__ import annotations
 
 import contextlib
@@ -33,7 +28,6 @@ WALLETS = tuple(_wp.EXT_IDS)
 
 
 def _h(x) -> str | None:
-    """First 12 hex chars of SHA-256."""
     if x is None:
         return None
     if isinstance(x, str):
@@ -46,8 +40,6 @@ def _h(x) -> str | None:
 
 
 def _quiet(fn, *a, **k):
-    """Run with stdout swallowed. On failure returns (None, exception class name); the message is
-    dropped because it may contain values."""
     buf = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
@@ -58,7 +50,6 @@ def _quiet(fn, *a, **k):
 
 
 def _render_plaintext(pt) -> str:
-    """Format plaintext for reading, mnemonics first."""
     try:
         obj = _vi.as_object(pt)
         phrases = _vi.mnemonic_phrases(obj)
@@ -79,14 +70,12 @@ def _render_plaintext(pt) -> str:
 
 
 def _per_wallet_path(reveal_file: str, wallet: str, run_suffix: str = "") -> str:
-    """output.txt → output.<wallet><run_suffix>.txt"""
     safe = re.sub(r"[^0-9A-Za-z._-]+", "_", (wallet or "wallet").strip()) or "wallet"
     root, ext = os.path.splitext(reveal_file)
     return f"{root}.{safe}{run_suffix}{ext}" if ext else f"{reveal_file}.{safe}{run_suffix}"
 
 
 def _emit_plaintext(wallet: str, pt, reveal_file: str, print_plain: bool, run_suffix: str = "") -> str | None:
-    """Write plaintext to file and/or terminal only; return the file path. print_plain is for direct CLI use."""
     text = _render_plaintext(pt)
     revealed_to = None
     if reveal_file:
@@ -98,7 +87,7 @@ def _emit_plaintext(wallet: str, pt, reveal_file: str, print_plain: bool, run_su
             fh.write(text if text.endswith("\n") else text + "\n")
         revealed_to = rp
     if print_plain:
-        real = sys.__stdout__  # bypass _quiet's redirect
+        real = sys.__stdout__
         real.write(f"\n===== 복호화 평문 — {wallet} (이 PC 사용자 전용) =====\n")
         real.write(text + "\n")
         real.write("=" * 52 + "\n")
@@ -114,16 +103,11 @@ def check_installed() -> dict:
 
 
 def storage_shape(target: str) -> dict:
-    """Storage keys and value formats, no values. target is a wallet name or extension ID."""
     st, err = _quiet(_wp.storage_record, target)
     return _wp.shape(st) if st is not None else {"error": err}
 
 
 def _make_attempt(target: str, decryptor_path: str, extractor_path: str = ""):
-    """Read the vault and load the decryptor once; return (attempt(pw), error).
-
-    record is the extractor output if extractor_path is set, else the whole storage.
-    """
     if not decryptor_path:
         return None, {"stage": "load", "error_type": None,
                       "note": _L("복호화기가 없다. codify 로 선택된 흐름의 복호화기(decryptor_code)를 먼저 등록하라.",
@@ -169,16 +153,10 @@ def _failure_groups(failures: list) -> list:
     return [{**json.loads(k), "count": n} for k, n in counts.most_common(_MAX_FAILURE_KINDS)]
 
 
-# 'N. password' / 'N) password' / 'N: password'
 _LABEL_RE = re.compile(r"^\s*(\d+)\s*[.)\]:]\s+(.*\S)\s*$")
 
 
 def _candidates(password, passwords, password_file) -> list:
-    """(password, label) pairs; on duplicates the first wins.
-
-    Passwords are never returned, so the label is how the user finds the one that matched:
-    N from a numbered line, else the line number.
-    """
     out: list = []
     seen: set[str] = set()
 
@@ -212,7 +190,6 @@ def _candidates(password, passwords, password_file) -> list:
 
 
 def _precheck(wallet: str, ext_id: str) -> dict | None:
-    """Check the wallet is supported and installed. Result dict if blocked, None if OK."""
     if not ext_id and wallet not in WALLETS:
         return {"wallet": wallet, "error": _L(
             f"지원 지갑 아님. {list(WALLETS)} 중 하나. (임의 확장은 ext_id 로 준다)",
@@ -229,8 +206,6 @@ def _precheck(wallet: str, ext_id: str) -> dict | None:
 
 
 def _classify_plaintext(pt, target: str):
-    """(mnemonic, indirection, need_review). Only a mnemonic ends the run.
-    Otherwise follow the pointer; if there is none, ask the user."""
     mnem = indirection = None
     need_review = False
     try:
@@ -333,7 +308,6 @@ def _no_match_result(wallet: str, tried: int, total: int, failures: list) -> dic
 def run(wallet: str, password: str = "", passwords=None, password_file: str = "",
         reveal_file: str = "", print_plain: bool = False, decryptor_path: str = "",
         extractor_path: str = "", ext_id: str = "", reveal_suffix: str = "") -> dict:
-    """Try each password candidate on the installed vault. Returns success, fingerprint and file path only."""
     wallet = (wallet or "").strip().lower()
     blocked = _precheck(wallet, ext_id)
     if blocked is not None:
@@ -372,7 +346,6 @@ def run(wallet: str, password: str = "", passwords=None, password_file: str = ""
 
 
 if __name__ == "__main__":
-    # No args: only check what is installed. --print shows plaintext on screen; manual runs only.
     import argparse
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Decrypt an installed wallet vault")

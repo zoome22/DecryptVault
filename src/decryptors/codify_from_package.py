@@ -1,6 +1,3 @@
-"""codify helpers: candidate lookup, generated decryptor validation and registration, candidate evidence.
-
-There are no built-in decryptors. A wrong selection should make decryption fail."""
 from __future__ import annotations
 
 import contextlib
@@ -17,12 +14,11 @@ from selection_protocol import EN
 
 from .generated_runner import DECRYPTOR, register, registered_path
 
-with contextlib.suppress(Exception):  # keep Unicode output from crashing a cp949 Windows console
+with contextlib.suppress(Exception):
     sys.stdout.reconfigure(encoding="utf-8")
 
 
 def pkg_label(path) -> str:
-    """Wallet label from an llm.json path, used in generated decryptor file names."""
     base = os.path.basename(str(path))
     for suf in (".llm.json", "_llm.json", ".json"):
         if base.endswith(suf):
@@ -31,7 +27,6 @@ def pkg_label(path) -> str:
 
 
 def find_candidate(pkg: dict[str, Any], func_id) -> tuple[dict | None, dict[str, Any]]:
-    """Returns (candidate, error dict). On a miss the error dict has status and available_funcs."""
     cands = pkg.get("decrypt_candidates") or []
     available = [str(c.get("decrypt_function_id")) for c in cands]
     if not cands:
@@ -48,7 +43,6 @@ def find_candidate(pkg: dict[str, Any], func_id) -> tuple[dict | None, dict[str,
 
 
 def candidate_evidence(pkg: dict[str, Any], func_id) -> dict[str, Any]:
-    """Evidence for the selected candidate: crypto_parameters plus kdf, cipher and mac values by name."""
     c, _ = find_candidate(pkg, func_id)
     if c is None:
         return {}
@@ -58,7 +52,6 @@ def candidate_evidence(pkg: dict[str, Any], func_id) -> dict[str, Any]:
         for key in {cp.get("provenance"), cp.get("name")}:
             if key in ("kdf", "cipher", "mac"):
                 g[key].add(str(cp.get("value")).lower())
-    # KDF tags in two or more functions mean the password is preprocessed by a second KDF.
     kdf_funcs = {str(cp.get("from_func")) for cp in params
                  if cp.get("provenance") == "kdf" and cp.get("from_func")}
     return {"selected_func": str(func_id), "crypto_parameters": params,
@@ -76,9 +69,6 @@ def _rev_name(path, func_id, n: int) -> str:
 
 
 def run_index(path, func_id) -> int:
-    """Number of distinct decryptors registered for this package and function, at least 1.
-
-    Used as the _n suffix on output files."""
     return max(1, len(_revisions(path, func_id)))
 
 
@@ -86,9 +76,6 @@ def generated_path_for(path, func_id) -> str:
     return registered_path(_rev_name(path, func_id, run_index(path, func_id)), DECRYPTOR)
 
 
-# Decryptor fix limit, counted as distinct SHA-256 code hashes per (package, function).
-# 0 means only the first submission counts. generated_invalid results are not written to the
-# ledger, so they don't count as fixes.
 MAX_FIXES = 0
 _REVISION_LEDGER = str(Path(__file__).resolve().parents[2] / "out" / "log" / "codify_revisions.jsonl")
 
@@ -109,7 +96,6 @@ def _revisions(path, func_id) -> list[str]:
 
 
 def revision_info(path, func_id) -> dict[str, Any]:
-    """{revision: distinct registered code count, max_fixes, fixes_left}."""
     n = len(_revisions(path, func_id))
     return {"revision": n, "max_fixes": MAX_FIXES, "fixes_left": max(0, MAX_FIXES - max(0, n - 1))}
 
@@ -124,10 +110,6 @@ def _fix_limit_reason() -> str:
 
 
 def register_code(path, func_id, decryptor_code: str) -> dict[str, Any]:
-    """Check a generated decryptor's contract and safety, then register it.
-
-    status is ok|generated_invalid|fix_limit_reached. path is the package path; the caller checks
-    the candidate."""
     code = decryptor_code or ""
     digest = hashlib.sha256(code.encode("utf-8")).hexdigest()
     prior = _revisions(path, func_id)

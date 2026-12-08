@@ -85,11 +85,13 @@ python run_pipeline.py $CG --skip-subgraph --selection-file answer.txt \
 ## Reproduce the paper
 
 ```bash
-python repro/reproduce.py                              # inputs in jelly/
-python repro/reproduce.py --jelly jelly_inputs.tar.xz  # or the input archive
+python repro/reproduce.py --jelly jelly_inputs.tar.xz                  # package and selection prompt
+python repro/reproduce.py --jelly jelly_inputs.tar.xz --llm            # + selection, codify, export
+python repro/reproduce.py --jelly jelly_inputs.tar.xz --llm --decrypt  # + decrypt the installed vaults
 ```
 
 The Jelly inputs are not in the repo because they contain extension code; `jelly_inputs.tar.xz` is
-shared separately. Each wallet's evidence package and selection prompt are rebuilt into
-`out/repro/<wallet>/` and checked against the final run of 2026-12-07. The LLM steps continue from
-there with the MCP tools or `run_pipeline.py`.
+shared separately, or extract it to `jelly/` and drop `--jelly`. Results are checked against the
+final run of 2026-12-07. `--llm` drives `claude -p` with the MCP server the way that run did, so the
+model writes every decryptor itself; it needs the Claude Code CLI and costs API usage. `--decrypt`
+compares plaintext fingerprints only. Each run goes to `out/repro/<run id>/`.

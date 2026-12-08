@@ -17,7 +17,7 @@ def _as_text(b) -> str:
 
 
 def records_blob(records: Iterable) -> str:
-    """모든 레코드의 key·value 를 \\x00 로 이어붙인 latin-1 텍스트(regex 추출용)."""
+    """모든 레코드의 key, value 를 \\x00 로 이어붙인 latin-1 텍스트(regex 추출용)."""
     return "\x00".join(_as_text(x) for k, v in records for x in (k, v) if x)
 
 

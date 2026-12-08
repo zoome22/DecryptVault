@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""LLM 이 짠 복호화기(decrypt(record, password))·추출기(extract(records, ext_id))를 검증·등록·실행한다.
+"""LLM 이 짠 복호화기(decrypt(record, password)), 추출기(extract(records, ext_id))를 검증, 등록, 실행한다.
 
-AST 검사(import allowlist, I/O·동적 실행·dunder 금지)와 축소 builtins 는 심층 방어일 뿐 샌드박스가
+AST 검사(import allowlist, I/O, 동적 실행, dunder 금지)와 축소 builtins 는 심층 방어일 뿐 샌드박스가
 아니다. 순수 파이썬 exec 는 탈출할 수 있으므로, 사용자 본인 vault 를 본인 비밀번호로만 돌린다는
 운영 전제에 기댄다.
 """
@@ -130,7 +130,7 @@ def registered_path(name: str, spec: dict) -> str:
 
 
 def register(code: str, name: str, spec: dict) -> dict[str, Any]:
-    """검증을 통과한 코드만 저장한다. 반환은 validate 결과(통과하면 path·name 추가)."""
+    """검증을 통과한 코드만 저장한다. 반환은 validate 결과(통과하면 path, name 추가)."""
     v = validate(code, spec)
     if not v["ok"]:
         return v
@@ -146,7 +146,7 @@ def load(code: str, spec: dict):
     if not v["ok"]:
         raise ContractError("; ".join(v["issues"]))
     ns = _namespace(spec)
-    exec(compile(code, f"<generated_{spec['func']}>", "exec"), ns)  # 검증을 통과한 코드만, 축소 네임스페이스에서
+    exec(compile(code, f"<generated_{spec['func']}>", "exec"), ns)
     fn = ns.get(spec["func"])
     if not callable(fn):
         raise ContractError(f"{spec['func']}() 를 찾을 수 없음(검증 통과했는데 비정상).")
@@ -161,9 +161,9 @@ def run(code: str, args: tuple, spec: dict) -> Any:
     return load(code, spec)(*args)
 
 
-# 실패 보고에 예외 메시지를 그대로 싣지 않는다. int(password) 의 ValueError 처럼 비밀번호·평문이
-# 섞일 수 있기 때문이다. 실행 전에 정해진 것만 싣는다: 실제 예외 클래스 이름, 생성 코드의 줄 번호와
-# 그 줄, 아래 호출 체인의 함수 이름, 그리고 생성 코드의 문자열 상수와 정확히 같은 메시지.
+# 예외 메시지에는 비밀번호나 평문이 섞일 수 있다(int(password) 의 ValueError 등). 그래서 실행 전에
+# 정해진 것만 싣는다: 예외 클래스 이름, 생성 코드의 줄 번호와 그 줄, 아래 호출 체인의 함수 이름,
+# 생성 코드의 문자열 상수와 똑같은 메시지.
 _REPORT_CODE_LINE = 200
 _REPORT_CHAIN = 3
 

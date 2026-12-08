@@ -1,7 +1,4 @@
-"""함수 선택·분석 지시문(v12). 증거 패키지(*.llm.json)의 후보 카드와 후보별 흐름을 템플릿에 끼워 넣는다.
-
-지갑명·정답·설치 vault 에 의존하지 않는다.
-"""
+"""함수 선택 지시문(v12). 증거 패키지의 후보 카드와 후보별 흐름을 템플릿에 넣는다."""
 from __future__ import annotations
 
 import collections
@@ -15,7 +12,7 @@ EN = os.environ.get("DV_LANG", "").lower() == "en"
 
 
 def L(ko: str, en: str) -> str:
-    """사용자·LLM 에 보이는 문구를 언어 설정대로 고른다."""
+    """사용자와 LLM 에 보이는 문구를 언어 설정대로 고른다."""
     return en if EN else ko
 
 
@@ -52,7 +49,6 @@ cipher=<암호·모드 또는 미확인>
 ----
 """
 
-# final_run_en/prompts/stage1_v12-en.txt 와 글자까지 같아야 한다.
 _TEMPLATE_EN = """Base your judgment only on the evidence package.
 
 [Task] From the candidates, choose the one function that decrypts the persistent seed vault using the stored vault record and the password, and analyze its decryption flow.
@@ -80,7 +76,6 @@ cipher=<cipher and mode, or unconfirmed>
 
 TEMPLATE = _TEMPLATE_EN if EN else _TEMPLATE_KO
 
-# 영어 문구는 final_run_en/prompts/labels_en.md 대응표를 따른다.
 HDR_CANDIDATES = "## Candidates" if EN else "## 후보"
 LIB_EXCLUDE_NOTE = (
     "Excluded by library flag (JSON_wallet = external keystore import, "
@@ -114,7 +109,7 @@ def edges(pkg: dict[str, Any]) -> list[tuple[str, str]]:
 
 
 def callee_map(edge_list: list[tuple[str, str]], ids: set[str]) -> dict[str, list[str]]:
-    """ids 안의 호출 관계를 호출자별 피호출자 목록으로(정렬·중복 제거)."""
+    """ids 안의 호출 관계를 호출자별 피호출자 목록으로(정렬, 중복 제거)."""
     out: dict[str, list[str]] = {}
     for a, b in sorted({(a, b) for a, b in edge_list if a in ids and b in ids},
                        key=lambda e: (num_key(e[0]), num_key(e[1]))):
@@ -144,7 +139,7 @@ def _snippets(func_ids: list[str], jelly: str | None, src_dir: str | None) -> di
 
 
 def flow_functions(c: dict[str, Any], edges: list[tuple[str, str]]) -> set[str]:
-    """후보 c 의 묶음에서 조상·자손, 같은 부모가 부르는 형제와 그 자손, decrypt_output 체인 함수(자신 포함)."""
+    """후보 c 의 묶음에서 조상, 자손, 같은 부모가 부르는 형제와 그 자손, decrypt_output 체인 함수(자신 포함)."""
     fid = str(c["decrypt_function_id"])
     group = {str(x) for x in (c.get("node_ids") or [])} | {fid}
     down: dict[str, set[str]] = collections.defaultdict(set)
@@ -190,7 +185,7 @@ def render_candidates(pkg: dict[str, Any], jelly: str | None = None,
         cps = list(dict.fromkeys(f"{x['name']}={x['value']}@{x.get('from_func')}"
                                  for x in c.get("crypto_parameters", [])))
         code = code_of(byid, fid) or (snips.get(fid) or "").strip()[:SNIPPET_CHARS]
-        # 순위·완결 상태는 선택을 유도하므로 싣지 않는다.
+        # 순위, 완결 상태는 선택을 유도하므로 싣지 않는다.
         flag = "·".join(k for k in LIB_FLAGS if c.get(k)) if include_libs else ""
         lines.append(f"### func {fid} ({flag})" if flag else f"### func {fid}")
         if cps:
@@ -237,7 +232,7 @@ def build_prompt(pkg: dict[str, Any], jelly: str | None = None,
 
 
 def build_prompt_for(pkg: dict[str, Any]) -> str:
-    """소스가 빠진 후보는 패키지에 기록된 inputs.jelly·src_dir 로 채운다."""
+    """소스가 빠진 후보는 패키지에 기록된 inputs.jelly, src_dir 로 채운다."""
     inputs = pkg.get("inputs") or {}
     return build_prompt(pkg, inputs.get("jelly"), inputs.get("src_dir"))
 
@@ -275,7 +270,6 @@ cipher=<암호·모드 또는 미확인>
 ----
 """
 
-# final_run_en/prompts/stage2_v12-stage2-en.txt 와 글자까지 같아야 한다.
 _STAGE2_TEMPLATE_EN = """Base your judgment only on the evidence package.
 
 [Context] The stage-1 decrypted plaintext was not the final mnemonic but a 'pointer' to another encrypted record in storage (vault indirection). The stage-1 function has already been determined; now choose anew, from the candidates, the function that decrypts the 'inner record' the pointer refers to, and analyze it.

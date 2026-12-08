@@ -1,4 +1,4 @@
-"""Jelly JSON·소스 로딩, 위치 문자열 해석, 함수 범위 인덱스와 텍스트 헬퍼."""
+"""Jelly JSON, 소스 로딩, 위치 문자열 해석, 함수 범위 인덱스와 텍스트 헬퍼."""
 
 import bisect
 import contextlib
@@ -356,7 +356,7 @@ _FUNC_START_TOL = 7   # 선언 위치와 Jelly 함수 시작 열의 허용 차("
 
 
 def _position_helpers(texts, jelly, range_index, fn_index):
-    """파일 오프셋 ↔ (row, col) 변환과 함수 조회. 모듈·콜백·DI 간선 복원이 같이 쓴다."""
+    """파일 오프셋 ↔ (row, col) 변환과 함수 조회. 모듈, 콜백, DI 간선 복원이 같이 쓴다."""
     def rc(fidx, off):
         starts = texts[fidx][1]
         r = bisect.bisect_right(starts, off) - 1

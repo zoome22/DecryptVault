@@ -1,4 +1,4 @@
-"""호출 인자·지역 선언·스코프 상수로 값을 역추적하고 노드별 파라미터 맵을 만든다."""
+"""호출 인자, 지역 선언, 스코프 상수로 값을 역추적하고 노드별 파라미터 맵을 만든다."""
 
 import bisect
 import re
@@ -148,7 +148,7 @@ def _normalize_literal(value):
 #   ?            : 못 풀었음
 
 def _clean_lit(v):
-    """숫자·알고리즘명 같은 리터럴 값이면 정규화해 돌려주고, 코드 조각이나 식별자면 None."""
+    """숫자, 알고리즘명 같은 리터럴 값이면 정규화해 돌려주고, 코드 조각이나 식별자면 None."""
     if v is None:
         return None
     s = str(v).strip().strip("\"'")
@@ -170,7 +170,7 @@ def _is_noise_crossproc_lit(vl):
 
 
 def _split_commas_top(s):
-    """괄호·따옴표 안은 건드리지 않고 최상위 콤마로 나눈다."""
+    """괄호, 따옴표 안은 건드리지 않고 최상위 콤마로 나눈다."""
     return [part for part, _ in _split_top_level(s)]
 
 
@@ -429,7 +429,7 @@ def _make_decl_search(func_id, src, jelly, sources, cache):
 
 def trace_value_interproc(name, func_id, jelly, sources, call_site_map,
                           node_map, cache, depth=6, visited=None):
-    """name 의 값을 지역 선언 → 파라미터 역추적 → 스코프·파일 상수 순으로 푼다. (value, provenance)."""
+    """name 의 값을 지역 선언 → 파라미터 역추적 → 스코프, 파일 상수 순으로 푼다. (value, provenance)."""
     if visited is None:
         visited = set()
     if not name or depth <= 0:

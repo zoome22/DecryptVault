@@ -1,7 +1,6 @@
-"""codify 의 도구 쪽 일: 선택 후보 확인, 생성 복호화기의 계약·안전 검증·등록, 후보 증거 읽기.
+"""codify 보조: 후보 조회, 생성 복호화기 검증과 등록, 후보 증거.
 
-내장 복호화기·스킴 템플릿은 일부러 두지 않는다. 선택이 틀리면 복호화도 실패해야 하기 때문이다.
-"""
+내장 복호화기는 없다. 선택이 틀리면 복호화도 실패해야 한다."""
 from __future__ import annotations
 
 import contextlib
@@ -32,7 +31,7 @@ def pkg_label(path) -> str:
 
 
 def find_candidate(pkg: dict[str, Any], func_id) -> tuple[dict | None, dict[str, Any]]:
-    """(후보, 오류 dict). 후보를 못 찾으면 오류 dict 에 status·available_funcs 를 담는다."""
+    """(후보, 오류 dict). 후보를 못 찾으면 오류 dict 에 status, available_funcs 를 담는다."""
     cands = pkg.get("decrypt_candidates") or []
     available = [str(c.get("decrypt_function_id")) for c in cands]
     if not cands:
@@ -48,7 +47,7 @@ def find_candidate(pkg: dict[str, Any], func_id) -> tuple[dict | None, dict[str,
 
 
 def candidate_evidence(pkg: dict[str, Any], func_id) -> dict[str, Any]:
-    """수식형 알고리즘용 선택 후보 증거: crypto_parameters 와 kdf·cipher·mac 이름별 값."""
+    """수식형 알고리즘용 선택 후보 증거: crypto_parameters 와 kdf, cipher, mac 이름별 값."""
     c, _ = find_candidate(pkg, func_id)
     if c is None:
         return {}
@@ -71,32 +70,27 @@ def _name(path, func_id) -> str:
 
 
 def _rev_name(path, func_id, n: int) -> str:
-    """n 차 실행의 파일 이름. n>=2 면 _n 을 붙여 이전 실행 산출물을 덮지 않는다."""
     base = _name(path, func_id)
     return base if n <= 1 else f"{base}_{n}"
 
 
 def run_index(path, func_id) -> int:
-    """현재 실행 차수 n(이 패키지·함수로 등록된 서로 다른 복호화기 수, 최소 1).
-
-    codify·export_verified_flow·run_decrypt 가 같은 값을 읽어 산출물에 같은 _n 접미사를 붙인다."""
+    """이 패키지와 함수로 등록된 서로 다른 복호화기 수(최소 1). 산출물의 _n 접미사로 쓴다."""
     return max(1, len(_revisions(path, func_id)))
 
 
 def generated_path_for(path, func_id) -> str:
-    """현재 실행 차수의 생성 복호화기 경로."""
     return registered_path(_rev_name(path, func_id, run_index(path, func_id)), DECRYPTOR)
 
 
 # 복호화기 수정 한도. (패키지, 함수) 쌍마다 등록된 서로 다른 코드(SHA-256) 수로 센다.
-# 0 이면 함수당 첫 제출만 인정한다. 계약·안전 검증 실패(generated_invalid)는 원장에 남기지 않으므로
+# 0 이면 함수당 첫 제출만 인정한다. 계약과 안전 검증 실패(generated_invalid)는 원장에 남기지 않으므로
 # 수정 횟수에 들지 않는다.
 MAX_FIXES = 0
 _REVISION_LEDGER = str(Path(__file__).resolve().parents[2] / "out" / "log" / "codify_revisions.jsonl")
 
 
 def _revisions(path, func_id) -> list[str]:
-    """이 패키지·함수로 등록된 코드 해시(등록 순, 중복 제거)."""
     key = _name(path, func_id)
     seen: list[str] = []
     if os.path.exists(_REVISION_LEDGER):
@@ -127,7 +121,7 @@ def _fix_limit_reason() -> str:
 
 
 def register_code(path, func_id, decryptor_code: str) -> dict[str, Any]:
-    """생성 복호화기를 계약·안전 검증하고 등록한다. status 는 ok|generated_invalid|fix_limit_reached.
+    """생성 복호화기를 계약과 안전 검증하고 등록한다. status 는 ok|generated_invalid|fix_limit_reached.
 
     path 는 패키지 경로이고, 후보 확인은 호출측이 한다."""
     code = decryptor_code or ""

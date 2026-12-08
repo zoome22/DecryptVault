@@ -1,8 +1,6 @@
-"""복호화 평문이 종결 시드가 아니라 다른 저장소 레코드를 가리키는 인덱스일 때 그 참조를 찾는다.
+"""복호화 평문이 시드가 아니라 다른 저장소 레코드를 가리키는지 본다.
 
-이 연결은 정적 호출 그래프에 간선이 없어 실행 결과(평문 안의 문자열)로만 판정한다.
-지갑 이름·함수 id·저장 키 패턴에 기대지 않으며, 값은 내보내지 않는다.
-"""
+호출 그래프에 이 연결이 없어서 평문 내용으로만 판정한다. 값은 내보내지 않는다."""
 from __future__ import annotations
 
 import contextlib
@@ -39,7 +37,7 @@ def _tokens_are_mnemonic(tokens) -> bool:
 
 
 def _words_of(s: str) -> list[str] | None:
-    """BIP39 낱말 목록이면(구분자·번호 매김·대소문자 무관) 정규화한 낱말 목록."""
+    """BIP39 낱말 목록이면(구분자, 번호 매김, 대소문자 무관) 정규화한 낱말 목록."""
     words = [t.lower() for t in _split_tokens(s) if not _NUMBERING.fullmatch(t)]
     return words if _tokens_are_mnemonic(words) else None
 

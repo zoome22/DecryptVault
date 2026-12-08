@@ -1,4 +1,4 @@
-"""생성 복호화기가 조립해 쓰는 암호 프리미티브(KDF·cipher·인코딩·MAC)의 얇은 래퍼.
+"""생성 복호화기가 조립해 쓰는 암호 프리미티브(KDF, cipher, 인코딩, MAC)의 얇은 래퍼.
 
 generated_runner 가 전역으로 주입하는 유일한 외부 모듈이라, 여기 없는 연산은 생성 코드에서 쓸 수 없다.
 """
@@ -25,7 +25,7 @@ def as_bytes(x: Bytesish) -> bytes:
 
 
 def from_b64(x: Bytesish) -> bytes:
-    """base64 문자열을 디코드한다. 이미 바이트·정수 배열이면 그대로 바이트로."""
+    """base64 문자열을 디코드한다. 이미 바이트, 정수 배열이면 그대로 바이트로."""
     if isinstance(x, (list, tuple, bytes, bytearray)):
         return bytes(x)
     return base64.b64decode(x)
@@ -57,7 +57,7 @@ def pbkdf2(password: Bytesish, salt: Bytesish, iterations: int,
 
 def scrypt(password: Bytesish, salt: Bytesish, n: int, r: int, p: int,
            dklen: int = 32, maxmem: int = 0) -> bytes:
-    """maxmem=0 이면 N·r 에 맞춰 넉넉히 잡는다."""
+    """maxmem=0 이면 N, r 에 맞춰 넉넉히 잡는다."""
     if not maxmem:
         maxmem = max(132 * 1024 * 1024, 128 * int(n) * int(r) * 2)
     return hashlib.scrypt(as_bytes(password), salt=as_bytes(salt),

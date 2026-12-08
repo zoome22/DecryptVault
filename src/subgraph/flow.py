@@ -24,8 +24,7 @@ from .trace import _IDENT_RE
 _DV_EN = os.environ.get("DV_LANG", "").lower() == "en"
 
 
-# traced 인자에서 vault 컨테이너의 출처 식을 찾는다. 플랫폼 API 와 직렬화 형식만 보고
-# 지갑별 이름 목록은 두지 않는다.
+# traced 인자에서 vault 컨테이너의 출처 식을 찾는다(플랫폼 API, 직렬화 형식).
 _VAULT_SOURCE_PATS = [
     (re.compile(r'storage\.(?:local|session|sync)\.(?:get|getItem)\([^)]{0,60}\)'), "browser-storage"),
     (re.compile(r'JSON\.parse\([^)]{0,40}\)'), "parsed-json"),
@@ -49,7 +48,7 @@ def _cipher_mode(name):
 CIPHER_CATALOG_MIN_MODES = 2
 
 
-# V3 keystore 필드 경로. 번들마다 슬래시·점 표기가 달라 둘 다 받는다.
+# V3 keystore 필드 경로. 번들마다 슬래시, 점 표기가 달라 둘 다 받는다.
 _KS_FIELD_RE = re.compile(r'(?:^|[^\w])crypto[/.](?:ciphertext|cipherparams|cipher|kdfparams|kdf|mac)')
 
 
@@ -125,7 +124,7 @@ def build_flow_story(storage_nodes, key_nodes, decrypt_nodes, roles):
     return story
 
 
-# 경계 래퍼: 본문이 `return a.b.c(받은 인자 그대로)` 뿐인 함수. 구현이 번들 밖(WASM·런타임 API)이면
+# 경계 래퍼: 본문이 `return a.b.c(받은 인자 그대로)` 뿐인 함수. 구현이 번들 밖(WASM, 런타임 API)이면
 # 실제 API 이름은 이 마지막 JS 프레임에만 보인다.
 _FWD_WRAPPER_RE = re.compile(
     r'\s*(?:static\s+)?(?:async\s+)?(?:function\b\s*\*?\s*)?(?:' + r'[A-Za-z_$][\w$]*' + r')?\s*'
@@ -147,7 +146,7 @@ def forwarding_wrapper_target(src):
 
 
 def _operation_features(src):
-    """언어·API 수준의 동작 특징(지갑별 이름은 쓰지 않는다)."""
+    """언어, API 수준의 동작 특징."""
     lower = src.lower()
     storage_context = any(token in lower for token in (
         "storage", "indexeddb", "localstorage", "sessionstorage", "vault"
@@ -247,7 +246,6 @@ class _FlowContext:
         self._full_callees = callee_of_full or {}
         self.storage_nodes = []
 
-    # ── 노드 단위 ──
 
     def source_of(self, fid):
         if fid not in self._src_cache:
@@ -309,7 +307,6 @@ class _FlowContext:
         self._node_params_cache[fid] = items
         return items
 
-    # ── 경로 탐색 ──
 
     def path_edges(self, path):
         out = []
@@ -352,7 +349,7 @@ class _FlowContext:
         return best
 
     def delegation_paths(self, start):
-        """start 에서 호출 방향으로 DELEGATION_MAX_HOPS 홉 안의 저장소·KDF·복호화 노드까지 가장 짧은 경로들."""
+        """start 에서 호출 방향으로 DELEGATION_MAX_HOPS 홉 안의 저장소, KDF, 복호화 노드까지 가장 짧은 경로들."""
         prev = {start: None}
         frontier = [start]
         out = []
@@ -421,7 +418,6 @@ class _FlowContext:
                     out.add(callee)
         return out
 
-    # ── 후보 구성 ──
 
     def candidate_roles(self, candidate_nodes):
         features = [self.operation_features(fid) for fid in candidate_nodes]
@@ -448,7 +444,7 @@ class _FlowContext:
         return sorted(found.values(), key=lambda p: (p["provenance"], p["name"]))
 
     def _gather_candidate(self, decrypt_fid):
-        """복호화 노드 주변의 생산자·소비자 경로를 모은다. (노드 집합, 경로, 키 체인 기록)."""
+        """복호화 노드 주변의 생산자, 소비자 경로를 모은다. (노드 집합, 경로, 키 체인 기록)."""
         candidate_nodes = {decrypt_fid}
         paths = []
 
@@ -466,7 +462,7 @@ class _FlowContext:
             paths.append(storage_path)
             candidate_nodes.update(storage_path)
 
-        # 콜백·래퍼로 저장소 읽기·KDF·복호화를 맡기는 경우
+        # 콜백, 래퍼로 저장소 읽기, KDF, 복호화를 맡기는 경우
         for path in self.delegation_paths(decrypt_fid):
             paths.append(path)
             candidate_nodes.update(path)
@@ -514,11 +510,11 @@ class _FlowContext:
         return crypto_parameters
 
     def build_decrypt_candidate(self, decrypt_fid, index):
-        """복호화 노드 하나를 둘러싼 생산자·소비자를 모아 후보를 만든다."""
+        """복호화 노드 하나를 둘러싼 생산자, 소비자를 모아 후보를 만든다."""
         candidate_nodes, paths, chain_recs = self._gather_candidate(decrypt_fid)
         candidate_nodes = self.dataflow_closure(candidate_nodes)
 
-        # 경계 래퍼는 증거로만 싣는다. 역할·파라미터·순위는 래퍼를 빼고 계산한다.
+        # 경계 래퍼는 증거로만 싣는다. 역할, 파라미터, 순위는 래퍼를 빼고 계산한다.
         core_nodes = set(candidate_nodes)
         candidate_nodes = core_nodes | self.boundary_wrappers(core_nodes)
         candidate_edge_set = self._candidate_edges(paths, candidate_nodes)

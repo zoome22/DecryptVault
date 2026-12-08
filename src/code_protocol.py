@@ -1,7 +1,6 @@
-"""코드 작성 지시문(c3). 선택·분석 응답, 선택된 흐름의 소스, cryptolib 연산, record 구조로 decrypt 를 짜게 한다.
+"""코드 작성 지시문(c3). 선택 응답, 흐름 소스, cryptolib 호출 형태, record 구조를 넣는다.
 
-스킴 템플릿·기본값은 주지 않는다(특정 지갑에 맞춘 값이 되기 때문).
-"""
+스킴 템플릿이나 기본값은 넣지 않는다."""
 from __future__ import annotations
 
 import json
@@ -60,7 +59,6 @@ _TEMPLATE_KO = """코드 작성 지시문({VERSION})
 ```
 """
 
-# final_run_en/prompts/code_c3-en.txt 와 글자까지 같아야 한다.
 _TEMPLATE_EN = """Code-writing instruction ({VERSION})
 
 [Task] In the previous step, func {FUNC} was chosen and analyzed ([1]). Write `def decrypt(record, password)`, checking that analysis against the sources of the selected flow ([2]). Do not redo the selection or the analysis.
@@ -145,7 +143,6 @@ _FORMAT_NOTE_EN = ("; strings are shown as str(length,format), where format is t
                    "characters are not classified")
 FORMAT_NOTE = _FORMAT_NOTE_EN if EN else _FORMAT_NOTE_KO
 
-# 영어 문구는 final_run_en/prompts/labels_en.md 대응표를 따른다.
 _CALL_RELATIONS_LABEL = "Call relations: " if EN else "호출 관계: "
 _NONE_WORD = "none" if EN else "없음"
 _SELECTED_MARK = "  (selected)" if EN else "  (선택)"

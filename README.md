@@ -1,8 +1,8 @@
 # DecryptVault
 
-브라우저 확장 지갑의 코드를 정적 분석(Jelly 콜그래프)으로 훑어 **vault 복호화 함수를 찾고, 복호화 코드와 흐름 그래프를 만드는 MCP 도구**입니다. 함수 선택과 코드 작성은 호스트 LLM(Claude Code 등)이 하고, 도구는 증거·지시문·검증을 맡습니다. 특정 지갑에 묶이지 않습니다.
+브라우저 확장 지갑의 코드를 정적 분석(Jelly 콜그래프)으로 훑어 vault 복호화 함수를 찾고, 복호화 코드와 흐름 그래프를 만드는 MCP 도구입니다. 함수 선택과 코드 작성은 호스트 LLM(Claude Code 등)이 하고, 도구는 증거·지시문·검증을 맡습니다.
 
-> ⚠️ **포렌식·연구용.** 본인 소유 지갑을, 본인이 아는 비밀번호로만 분석하세요. 평문(니모닉·키)은 반환값·로그에 담지 않고 성공 여부와 지문만 돌려줍니다.
+포렌식·연구용입니다. 본인 소유 지갑을 본인이 아는 비밀번호로만 분석하세요. 평문(니모닉·키)은 반환값·로그에 담지 않고 성공 여부와 지문만 돌려줍니다.
 
 ## 설치
 
@@ -13,18 +13,18 @@ git clone https://github.com/zoome22/DecryptVault && cd DecryptVault
 pip install -r requirements.txt
 ```
 
-분석할 확장의 **Jelly 콜그래프 JSON** 과 그 소스를 준비합니다.
+분석할 확장의 Jelly 콜그래프 JSON 과 소스를 준비합니다.
 - 논문의 지갑 5종은 별도로 전달되는 `jelly.7z` 를 레포 루트에 풀면 됩니다(`7z x jelly.7z` → `jelly/`). 경로는 [아래 표](#지갑-5종-입력-경로)에 있습니다.
 - 다른 확장은 그 소스에 [Jelly](https://github.com/cs-au-dk/jelly) 를 돌려 콜그래프를 만듭니다.
 
-## MCP 로 쓰기 (권장)
+## MCP 로 쓰기
 
-1. **서버 등록.** 레포 폴더에서 에이전트에게 *"이 레포의 `jelly_mcp.py` 를 MCP 서버로 붙여 줘"* 라고 하면 됩니다. 직접 하려면 `.mcp.example.json` 을 `.mcp.json` 으로 복사하고 `jelly_mcp.py` 의 절대경로를 채웁니다.
-2. **분석.** 콜그래프와 소스 경로를 주고 맡깁니다.
+1. 서버 등록: 레포 폴더에서 에이전트에게 *"이 레포의 `jelly_mcp.py` 를 MCP 서버로 붙여 줘"* 라고 하면 됩니다. 직접 하려면 `.mcp.example.json` 을 `.mcp.json` 으로 복사하고 `jelly_mcp.py` 의 절대경로를 채웁니다.
+2. 분석: 콜그래프와 소스 경로를 주고 맡깁니다.
    > `jelly/metamask-13.55.0.0/callgraph/background.callgraph.json` (소스 `jelly/metamask-13.55.0.0/src`) 을 분석해 줘.
 
    에이전트가 `extract_subgraph` → `codify` → `export_verified_flow` 를 차례로 불러 복호화 코드와 흐름 그래프(HTML·PNG)를 냅니다.
-3. **복호화 (선택).** 끝에 *"설치된 vault 로 복호화해 볼까요?"* 라고 물으면, `secrets/pw.txt` 에 비밀번호 후보를 적고 *"돌려"* 라고 답합니다. 비밀번호는 채팅에 적지 마세요. `run_decrypt` 가 등록된 복호화기를 실행합니다.
+3. 복호화(선택): 끝에 *"설치된 vault 로 복호화해 볼까요?"* 라고 물으면, `secrets/pw.txt` 에 비밀번호 후보를 적고 *"돌려"* 라고 답합니다. 비밀번호는 채팅에 적지 마세요. `run_decrypt` 가 등록된 복호화기를 실행합니다.
 
 ## CLI 로 쓰기
 

@@ -1,4 +1,4 @@
-"""흐름 재구성 지시문(r4). 선택·분석 응답을 export_verified_flow 의 result_json 뼈대에 옮기게 한다.
+"""흐름 재구성 지시문(r4). 선택, 분석 응답을 export_verified_flow 의 result_json 뼈대에 옮기게 한다.
 
 새 증거는 주지 않는다. 경로 등 도구가 채우는 값은 뼈대에 두지 않는다.
 """
@@ -53,7 +53,6 @@ export_verified_flow 의 반환값에 algorithm(수식형 알고리즘)과 algor
 ```
 """
 
-# final_run_en/prompts/recon_r4-en.txt 와 글자까지 같아야 한다.
 _TEMPLATE_EN = """Flow reconstruction instruction ({VERSION})
 
 [Task] Transfer the analysis of the selected function func {FUNC} (the [Selection and analysis response] below) into the result_json of export_verified_flow. The analysis is finished; do not analyze anew. The only grounds are that response.
@@ -113,7 +112,7 @@ def skeleton(*, func_id: str, llm_json: str, stages: list[dict[str, Any]] | None
 
 
 def stages_draft(parsed: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """selection_log.parse_stages 의 단계 → stages 초안(slot·kind·functions). 'none' 단계는 뺀다."""
+    """selection_log.parse_stages 의 단계 → stages 초안(slot, kind, functions). 'none' 단계는 뺀다."""
     return [{"slot": f"{st.get('slot')}" + (f"-{st.get('round')}" if st.get("round", 1) > 1 else ""),
              "kind": st.get("kind"), "functions": list(st.get("functions") or []),
              "title": "", "title_ko": "", "subtitle": "", "evidence": ""}

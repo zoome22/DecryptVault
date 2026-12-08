@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""검증된 복호화 흐름을 단계 그래프 + 탭(요약·알고리즘 / LLM 추론 / 코드) HTML 로 렌더링한다.
+"""검증된 복호화 흐름을 단계 그래프 + 탭(요약, 알고리즘 / LLM 추론 / 코드) HTML 로 렌더링한다.
 PNG 는 같은 페이지를 ?paper=1[&lang=ko] 로 캡처한다.
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ from subgraph import get_source, load_inputs
 
 BASE = Path(__file__).resolve().parents[2]
 
-# 색·모양은 서브그래프 범례와 같은 어휘를 쓴다.
+# 색, 모양은 서브그래프 범례와 같은 어휘를 쓴다.
 ROLE_COLORS = {"storage": "#2980b9", "intermediate": "#3d4260", "key_derivation": "#e67e22",
                "decrypt": "#e74c3c", "plaintext": "#8e44ad"}
 ROLE_SHAPES = {"storage": "diamond", "intermediate": "square", "key_derivation": "hexagon",
@@ -121,7 +121,7 @@ def beautify(code):
 
 
 def source_facts(code):
-    """소스에서 인자·저장소 호출·키/필드 같은 데이터플로 근거를 뽑는다."""
+    """소스에서 인자, 저장소 호출, 키/필드 같은 데이터플로 근거를 뽑는다."""
     code = code or ""
     relevant = re.compile(r"storage|vault|encrypt|decrypt|cipher|secret|seed|mnemonic|"
                           r"password|salt|nonce|iv|kdf|key|data", re.I)
@@ -251,7 +251,7 @@ def resolve_decryptor(flow):
 
 
 def storage_access(flow, inventory):
-    """저장소 백엔드·키·읽은 필드. 단계에 store 가 있으면 그 값을 쓰고, 없으면 아는 부분만 조립한다."""
+    """저장소 백엔드, 키, 읽은 필드. 단계에 store 가 있으면 그 값을 쓰고, 없으면 아는 부분만 조립한다."""
     stage = next((s for s in flow.get("stages", []) if s.get("kind") == "storage"), {})
     text = f"{stage.get('title', '')} {stage.get('subtitle', '')}".lower()
     if "indexeddb" in text:

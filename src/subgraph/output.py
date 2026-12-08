@@ -1,4 +1,4 @@
-"""그래프 JSON·HTML 과 LLM 증거 패키지를 만든다."""
+"""그래프 JSON, HTML 과 LLM 증거 패키지를 만든다."""
 
 import functools
 import json
@@ -150,7 +150,7 @@ def build_llm_payload(target_funcs, graph_data):
         sites = full.get("call_sites")
         if sites:
             compact_call_sites[f"{caller}->{callee}"] = sites
-    # 다른 필드에서 다시 얻을 수 있는 값(missing_roles·paths·edges 등)은 뺀다
+    # 다른 필드에서 다시 얻을 수 있는 값(missing_roles, paths, edges 등)은 뺀다
     decrypt_candidates = [{
         "rank": candidate.get("rank"),
         "decrypt_function_id": candidate.get("decrypt_function_id"),

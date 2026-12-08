@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Jelly 콜그래프 기반 지갑 vault 복호화 분석을 MCP 도구로 노출한다.
+"""DecryptVault MCP 서버 (stdio).
 
-도구는 증거와 지시문만 만들고 함수 선택·코드 작성은 호스트 LLM 이 한다.
-실행: python jelly_mcp.py (stdio)
-"""
+python jelly_mcp.py"""
 from __future__ import annotations
 
 import json
@@ -15,7 +13,7 @@ from typing import Any
 
 BASE = Path(__file__).resolve().parent
 SRC = BASE / "src"
-sys.path.insert(0, str(SRC))  # 체크아웃에서 바로 실행하는 진입점
+sys.path.insert(0, str(SRC))
 
 from mcp.server.mcpserver import MCPServer  # noqa: E402
 
@@ -349,7 +347,6 @@ def get_function_source(func_id: str, llm_json: str) -> dict[str, Any]:
 
 
 def _stage2_selected(sel: str, sel_rec: dict) -> dict[str, Any]:
-    """2단계 선택 응답이 기록된 뒤 할 일(2단계 복호화기를 그 함수의 첫 제출로 등록)."""
     return {"status": "stage2_selected", "selected_func": str(sel),
             "stage_issues": sel_rec["parsed"].get("stage_issues") or [],
             "next_step": _L(
@@ -416,7 +413,7 @@ def codify(llm_json: str, func_id: str, selection_response: str = "", decryptor_
     if cand is None:
         return err
     if selection_response.strip():
-        # 이 패키지에 마지막으로 낸 지시문이 2단계(run_decrypt 가 낸 것)면 2단계 선택 응답으로 기록한다.
+        # 직전 지시문이 2단계(run_decrypt 가 낸 것)면 2단계 선택으로 기록
         last = SL.latest_prompt(str(pkg_path))
         stage2 = bool(last) and last.get("version") == SP.VERSION_STAGE2
         sel_rec = SL.record_response(str(pkg_path), str(func_id), selection_response,
@@ -641,7 +638,7 @@ def run_decrypt(
 
 
 def _ground_functions(result: dict, pkg: dict[str, Any]) -> tuple[set[str], set[str], set[str]]:
-    """(get_function_source 로 열람한 함수, 패키지 소스가 로컬 소스와 일치하는 함수, 선언된 근거)."""
+    """(열람한 함수, 소스가 일치하는 함수, 선언된 근거)"""
     jelly_abs, src_abs = _abs(result["inputs"]["jelly"]), _abs(result["inputs"]["src_dir"])
     by_ledger = {str(r.get("func_id")) for r in SL.read_jsonl(SOURCE_LEDGER)
                  if r.get("jelly") == jelly_abs and r.get("src_dir") == src_abs}
@@ -665,7 +662,6 @@ def _ground_functions(result: dict, pkg: dict[str, Any]) -> tuple[set[str], set[
 
 
 def _parse_result(result_json: str) -> dict:
-    """result_json 파싱 + 필수 필드 확인."""
     try:
         result = json.loads(result_json)
     except json.JSONDecodeError as e:
@@ -681,7 +677,6 @@ def _parse_result(result_json: str) -> dict:
 
 
 def _attach_inputs(result: dict, pkg: dict[str, Any], pkg_path: Path, func: str) -> dict:
-    """패키지에 기록된 입력 경로를 채우고, 원장의 선택 응답 원문을 돌려준다(없으면 거부)."""
     jelly_abs, src_abs = _pkg_inputs(pkg)
     result["inputs"].setdefault("jelly", jelly_abs)
     result["inputs"].setdefault("src_dir", src_abs)
@@ -697,11 +692,10 @@ def _attach_inputs(result: dict, pkg: dict[str, Any], pkg_path: Path, func: str)
 
 
 def _assign_run_key(result: dict, pkg_abs: str, func: str, output_prefix: str) -> tuple[str, str]:
-    """wallet_key·run_index 를 정하고 (key, output_prefix) 를 돌려준다."""
     key = _slug(result.get("wallet_key") or result["title"].split()[0])
     if not key:
         raise ValueError("wallet_key must contain an alphanumeric character")
-    # 재실행이면 이전 산출물을 덮어쓰지 않도록 모든 산출물 이름에 _n 을 붙인다.
+    # 재실행이면 _n 을 붙여 이전 산출물을 남긴다
     n = CF.run_index(pkg_abs, func)
     if n > 1:
         key = f"{key}_{n}"
@@ -712,7 +706,6 @@ def _assign_run_key(result: dict, pkg_abs: str, func: str, output_prefix: str) -
 
 
 def _apply_grounding(result: dict, pkg: dict[str, Any], func: str) -> None:
-    """선택 함수 근거 확인(없으면 거부) 후 근거 함수 목록·방법을 결과에 싣는다."""
     by_ledger, by_package, declared = _ground_functions(result, pkg)
     grounded = by_ledger | by_package
     if func not in grounded:
@@ -742,7 +735,6 @@ def _attach_algorithm(result: dict, pkg: dict[str, Any]) -> None:
 
 def _render_outputs(result: dict, output_prefix: str, key: str,
                     excluded: list[str]) -> tuple[Path, Path, str]:
-    """.verified.json 을 쓰고 렌더러로 html·png 를 만든다 → (json, html, 로그)."""
     prefix = _resolve(output_prefix)
     prefix.parent.mkdir(parents=True, exist_ok=True)
     json_path = prefix.with_suffix(".verified.json")

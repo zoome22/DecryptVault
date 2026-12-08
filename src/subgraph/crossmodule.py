@@ -144,7 +144,6 @@ class _CrossModuleResolver:
         return (self.off_of(loc["file_idx"], loc["start_row"], loc["start_col"]),
                 self.off_of(loc["file_idx"], loc["end_row"], loc["end_col"]))
 
-    # ── 구간 ──
 
     def _module_function_span(self, fidx, m):
         """머리 안(KEY ~ 본문 '{')에서 시작하는 함수 가운데 가장 바깥 것(모듈 함수)의 구간."""
@@ -183,7 +182,6 @@ class _CrossModuleResolver:
             self.scopes.append(_outside_scope(fidx, text, mods))
         self.modules = [sc for sc in self.scopes if sc["key"] is not None]
 
-    # ── 내보내기·가져오기 ──
 
     def _esm_exports(self, text, segs, R, E, raw):
         for dm in _finditer(r'(?<![\w$.])' + re.escape(R) + r'\.d\(\s*' + re.escape(E) + r'\s*,\s*\{',
@@ -294,7 +292,6 @@ class _CrossModuleResolver:
             if mod["raw_exports"]:
                 self.by_key[mod["key"]].append(mod)
 
-    # ── 이름 풀기 ──
 
     def resolve_local(self, mod, name):
         """모듈 구간 안의 선언으로 name 을 (fid, is_class) 로 푼다."""
@@ -374,7 +371,6 @@ class _CrossModuleResolver:
         self._class_methods[class_fid] = methods
         return methods
 
-    # ── 호출 지점 ──
 
     def add(self, caller, callee, method, fidx, dot_off, etype):
         if not caller or str(caller) == str(callee):

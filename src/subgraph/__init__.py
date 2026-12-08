@@ -3,14 +3,14 @@
 KDF 구현체를 seed 로 잡고, 보완한 호출 그래프를 BFS 로 훑어 복호화 후보와 파라미터 출처를 정리한다.
 
 모듈
-  sources     Jelly·소스 로딩, 위치 해석, 함수 범위 인덱스
-  roles       seed 키워드·역할 분류, 호출 그래프, BFS
-  trace       호출 인자·선언·스코프 상수 값 역추적
-  recipe      암호 파라미터·레시피 추출, 키 체인, 파라미터 맵
+  sources     Jelly, 소스 로딩, 위치 해석, 함수 범위 인덱스
+  roles       seed 키워드, 역할 분류, 호출 그래프, BFS
+  trace       호출 인자, 선언, 스코프 상수 값 역추적
+  recipe      암호 파라미터, 레시피 추출, 키 체인, 파라미터 맵
   crossmodule 번들 모듈 간 호출 간선 복원
-  edges       이름 보존 래퍼·콜백·DI 간선, 호출 지점 맵
+  edges       이름 보존 래퍼, 콜백, DI 간선, 호출 지점 맵
   flow        복호화 후보별 흐름 요약
-  output      그래프 JSON·HTML, LLM 증거 패키지
+  output      그래프 JSON, HTML, LLM 증거 패키지
   cli         명령행 (python -m subgraph)
 
 규칙을 바꿔 실험하려면 subgraph.flow 의 전역(_VAULT_SOURCE_PATS, CIPHER_CATALOG_MIN_MODES)을 바꾼다.

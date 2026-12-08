@@ -86,7 +86,7 @@ def _seed_functions(jelly, sources):
 
 
 def _augmented_call_graph(jelly, sources):
-    """Jelly 간선에 모듈 간·래퍼/콜백·DI 간선을 더한 (callee_of, caller_of, 보완 호출 지점 기록)."""
+    """Jelly 간선에 모듈 간, 래퍼/콜백, DI 간선을 더한 (callee_of, caller_of, 보완 호출 지점 기록)."""
     print("\n[*] 콜그래프 구성 중...")
     callee_of, caller_of = build_graph(jelly)
 
@@ -204,7 +204,7 @@ def main(argv=None):
     print(f"[*] JSON 저장: {args.json}")
 
     llm_out = build_llm_payload(target_funcs, graph_data)
-    # 뒤 단계(재구성·export)가 입력 경로를 다시 받지 않도록 남긴다
+    # 뒤 단계(재구성, export)가 입력 경로를 다시 받지 않도록 남긴다
     llm_out["inputs"] = {"jelly": os.path.abspath(args.jelly), "src_dir": os.path.abspath(args.src_dir)}
     _dump_json(args.llm_json, llm_out)
     print(f"[*] LLM JSON 저장: {args.llm_json}")

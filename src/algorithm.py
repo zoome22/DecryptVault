@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""복호화 흐름의 증거(단계 서술 > 생성 복호화기 코드 > 후보 crypto_parameters)를 조합해
-주석 없는 수식형 알고리즘 식 목록을 만든다. 지갑·포맷 이름으로 분기하지 않는다.
-"""
+"""복호화 흐름을 수식형 알고리즘 식으로 정리한다.
+
+증거 우선순위: 단계 서술 > 생성 복호화기 코드 > 후보 crypto_parameters."""
 from __future__ import annotations
 
 import contextlib
@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 from typing import Any, Iterable
 
-# (표시명, 탐지 정규식). 지갑·포맷 이름은 두지 않는다(secretbox 는 NaCl 의 XSalsa20-Poly1305).
+# (표시명, 정규식). secretbox 는 NaCl XSalsa20-Poly1305
 _KDF_VOCAB = [
     ("Argon2id", r"argon2[-_ ]?id"), ("Argon2i", r"argon2[-_ ]?i\b"),
     ("Argon2d", r"argon2[-_ ]?d\b"), ("Argon2", r"argon2"),
@@ -29,10 +29,10 @@ _HASH_VOCAB = [("SHA256", r"sha[-_ ]?256"), ("SHA512", r"sha[-_ ]?512"), ("SHA1"
 # PBKDF2 의 PRF 로 쓰인 HMAC 은 MAC 이 아니다.
 _PRF_HMAC = re.compile(r"pbkdf2[-_ ]?hmac|prf['\"]?\s*[:=]\s*['\"]?hmac", re.I)
 
-# KDF 비용 인자: (표시 기호, 증거 이름 별칭). RFC 8018·7914·9106.
+# KDF 비용 인자: (표시 기호, 증거 이름 별칭). RFC 8018, 7914, 9106.
 _KDF_ARGS = {
     "PBKDF2": [("iterations", ("iterations", "c"))],
-    # 엔진은 scrypt 의 r·p 를 r_param·p_param 으로 기록한다.
+    # 엔진은 scrypt 의 r, p 를 r_param, p_param 으로 기록한다.
     "scrypt": [("N", ("n",)), ("r", ("r", "r_param")), ("p", ("p", "p_param"))],
     "Argon2": [("t", ("t", "iterations")), ("m", ("m",)), ("p", ("p", "parallelism"))],
 }
@@ -44,7 +44,6 @@ def _strip_bits(name: str) -> str:
 
 
 def _find(vocab, text: str) -> list[str]:
-    """text 에 나타나는 어휘 표시명(순서 유지, 중복 없음)."""
     low = (text or "").lower()
     out: list[str] = []
     for name, pat in vocab:
@@ -65,7 +64,6 @@ def _mac_text(text: str) -> str:
 
 
 def _slot(tiers: Iterable[str], vocab, *, mac: bool = False) -> list[str]:
-    """우선순위가 높은 출처부터 훑어 처음 이름이 나온 출처의 이름들."""
     for text in tiers:
         names = _find(vocab, _mac_text(text) if mac else text)
         if names:
@@ -98,7 +96,6 @@ def _params(cls: dict[str, Any]) -> tuple[set[str], dict[str, str], list[int]]:
 def evidence(cls: dict[str, Any] | None = None, *, verified_texts: Iterable[str] = (),
              runner_texts: Iterable[str] = (), prehash: bool | None = None,
              mac_present: bool | None = None) -> dict[str, Any]:
-    """흐름 서술, 복호화기 코드, 후보 증거에서 식의 재료를 모은다."""
     cls = cls or {}
     runtime, literal, key_slice = _params(cls)
     hashes_lit = " ".join(v for k, v in literal.items() if k == "hash")
@@ -173,7 +170,7 @@ def compose(ev: dict[str, Any], stages: int = 1) -> list[str]:
     mac_present = bool(ev.get("mac_present")) or bool(mac)
     nonce = _nonce_name(cipher)
     authenticated = mac_present or "GCM" in cipher or "Poly1305" in cipher
-    # AEAD 는 태그가 인증을 겸하므로 별도 MAC 줄·필드를 두지 않는다.
+    # AEAD 는 태그가 인증을 겸하므로 별도 MAC 줄이나 필드를 두지 않는다.
     if "GCM" in cipher or "Poly1305" in cipher:
         mac, mac_present = "", False
 
@@ -254,7 +251,7 @@ def compose(ev: dict[str, Any], stages: int = 1) -> list[str]:
 
 
 def _align(lines: list[str]) -> list[str]:
-    """단일 대상 대입문의 좌변 폭을 맞춘다. 술어식(==)·다중 대상은 그대로 둔다."""
+    """단일 대입문의 좌변 폭을 맞춘다. == 술어식과 다중 대입은 그대로 둔다."""
     def single(ln):
         return " = " in ln and " == " not in ln and "," not in ln.split(" = ", 1)[0]
     width = max((len(ln.split(" = ", 1)[0]) for ln in lines if single(ln)), default=0)
@@ -284,7 +281,7 @@ def for_flow(flow: dict[str, Any], base, pkg: dict[str, Any] | None = None) -> l
     """검증 흐름 dict → 알고리즘 식 목록. pkg 가 없으면 inputs.llm_json 에서 읽는다."""
     base = Path(base)
     stages = flow.get("stages") or []
-    # 암호 프리미티브를 가리키는 decrypt 단계만 센다. prehash·handoff 를 decrypt 로 적은 단계까지
+    # 암호 프리미티브를 가리키는 decrypt 단계만 센다. prehash, handoff 를 decrypt 로 적은 단계까지
     # 세면 없는 암호문 계층이 생긴다.
     n_decrypt = sum(1 for s in stages if s.get("kind") == "decrypt"
                     and _find(_CIPHER_VOCAB, " ".join(str(s.get(k, "")) for k in ("title", "subtitle", "evidence"))))

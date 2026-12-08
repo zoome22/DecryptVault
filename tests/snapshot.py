@@ -1,6 +1,6 @@
-"""회귀 스냅샷: 지시문·알고리즘 식·도구 설명·결과 HTML·엔진 산출물의 sha256 을 뽑는다.
+"""회귀 스냅샷: 지시문, 알고리즘 식, 도구 설명, 결과 HTML, 엔진 산출물의 sha256 을 뽑는다.
 
-    python tests/snapshot.py prompts            # 지시문·식·도구 설명 (DV_LANG 에 따라 한/영)
+    python tests/snapshot.py prompts            # 지시문, 식, 도구 설명 (DV_LANG 에 따라 한/영)
     python tests/snapshot.py render             # 결과 HTML (jelly/ 필요)
     python tests/snapshot.py engine [wallet..]  # 추출 엔진 산출물 (jelly/ 필요)
     python tests/snapshot.py ... --dump DIR     # 해시 대신 원문을 DIR 에 저장(차이 확인용)

@@ -1,7 +1,6 @@
-"""Chrome 확장 저장소(storage.local / IndexedDB)를 {저장 키: 값} 으로 읽는다.
+"""Chrome 확장 저장소(storage.local, IndexedDB)를 {저장 키: 값} 으로 읽는다.
 
-지갑별 추출 규칙은 두지 않는다. vault 레코드는 생성 복호화기가 storage_record() 결과에서 찾는다.
-"""
+vault 레코드를 고르는 건 생성 복호화기 몫이다."""
 
 import base64
 import contextlib
@@ -93,7 +92,7 @@ def storage_dir(wallet_or_id, user_data=None):
 
 
 def read_records(wallet_or_id, user_data=None):
-    """확장의 모든 LevelDB (key, value) 레코드(두 백엔드·모든 프로필 병합)."""
+    """확장의 모든 LevelDB (key, value) 레코드(두 백엔드, 모든 프로필 병합)."""
     recs = [r for _kind, d in storage_dirs(wallet_or_id, user_data) for r in L.read_leveldb(d)]
     if not recs:
         raise FileNotFoundError(f"{wallet_or_id} storage 를 찾지 못함 "
@@ -113,7 +112,7 @@ _EMBED_SCAN_LIMIT = 2000      # 한 값에서 꺼낼 내장 JSON 객체 최대 �
 
 
 def _unwrap(v, depth=0):
-    """JSON 문자열을 끝까지 풀고, 사전·목록 안의 JSON 문자열도 재귀로 푼다."""
+    """JSON 문자열을 끝까지 풀고, 사전, 목록 안의 JSON 문자열도 재귀로 푼다."""
     if depth > 8:
         return v
     if isinstance(v, str):
@@ -152,7 +151,7 @@ def _embedded_json(text):
 
 
 def storage_record(wallet_or_id, user_data=None):
-    """확장 저장소 전체 → {저장 키: 값}. 지갑 이름이 아니라 확장 ID 와 저장 형식만 쓴다."""
+    """확장 저장소 전체 → {저장 키: 값}."""
     out = {}
     for k, v in read_records(wallet_or_id, user_data):
         if not v:
@@ -168,7 +167,7 @@ def storage_record(wallet_or_id, user_data=None):
             if not found:
                 continue
             val = found[0] if len(found) == 1 else found
-        if key in out:                               # 같은 키의 다른 판(LevelDB 로그·테이블)
+        if key in out:                               # 같은 키의 다른 판(LevelDB 로그, 테이블)
             if val in [x for k2, x in out.items() if k2 == key or k2.startswith(key + "#")]:
                 continue
             n = 2
@@ -218,7 +217,7 @@ def value_format(s):
             fmts.append("base64url")
     elif not fmts and _B64_NOPAD_RE.fullmatch(s) and len(s) % 4 != 1:
         # 패딩 없는 base64: 영숫자 문자열은 거의 모두 문법상 맞으므로, 위의 어느 형식으로도 읽히지
-        # 않을 때만(예: + / 가 있거나 base58 알파벳 밖 글자 0·O·I·l 포함) 후보로 적는다.
+        # 않을 때만(예: + / 가 있거나 base58 알파벳 밖 글자 0, O, I, l 포함) 후보로 적는다.
         fmts.append("base64-nopad")
     if fmts and _LETTERS_RE.fullmatch(s):
         fmts.append("text")

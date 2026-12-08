@@ -32,7 +32,6 @@ def _abs(path: str) -> str:
 
 
 def append_jsonl(path: Path, rec: dict) -> None:
-    """jelly_mcp 의 원장도 이 함수를 쓴다."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -132,7 +131,7 @@ def record_response(llm_json: str, func_id: str, response: str, *, source: str,
                     version: str | None = None) -> dict[str, Any]:
     """응답 원문을 원장에 남긴다. select= 가 func_id 와 다르면 ValueError.
 
-    version 을 주면 그 버전의 가장 최근 prompt 기록에 연결한다(1·2단계 지시문이 섞이지 않게).
+    version 을 주면 그 버전의 가장 최근 prompt 기록에 연결한다(1, 2단계 지시문이 섞이지 않게).
     """
     text = response if isinstance(response, str) else str(response)
     if not text.strip():

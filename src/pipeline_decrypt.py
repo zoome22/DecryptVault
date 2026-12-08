@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """등록된 복호화기를 이 PC 에 설치된 vault 로 실행한다.
 
-평문은 반환·로그에 담지 않고 SHA-256 앞 12자리 지문으로만 보고한다. 비밀번호는 저장·로그하지
-않고, 복호화기의 stdout 은 삼킨다.
+평문은 반환값이나 로그에 담지 않고 SHA-256 앞 12자리 지문으로만 보고한다.
+비밀번호는 저장하지 않고, 복호화기의 stdout 은 삼킨다.
 """
 from __future__ import annotations
 
@@ -29,12 +29,11 @@ def _find(*candidates: str) -> str:
             return os.path.abspath(c)
     return os.path.abspath(candidates[-1])
 
-# 연구용 레지스트리가 아니라 vault 리더가 아는 확장만 이름으로 받는다.
 WALLETS = tuple(_wp.EXT_IDS)
 
 
 def _h(x) -> str | None:
-    """평문의 지문(SHA-256 앞 12자리). 평문 자체는 절대 반환하지 않는다."""
+    """SHA-256 앞 12자리."""
     if x is None:
         return None
     if isinstance(x, str):
@@ -58,7 +57,7 @@ def _quiet(fn, *a, **k):
 
 
 def _render_plaintext(pt) -> str:
-    """평문을 사람이 읽을 문자열로(찾은 니모닉을 맨 위에). 결과는 비밀이므로 파일·터미널로만 낸다."""
+    """평문을 읽기 좋게(니모닉을 맨 위에)."""
     try:
         obj = _vi.as_object(pt)
         phrases = _vi.mnemonic_phrases(obj)
@@ -86,7 +85,7 @@ def _per_wallet_path(reveal_file: str, wallet: str, run_suffix: str = "") -> str
 
 
 def _emit_plaintext(wallet: str, pt, reveal_file: str, print_plain: bool, run_suffix: str = "") -> str | None:
-    """평문을 파일·터미널로만 내보내고 저장 경로를 돌려준다. print_plain 은 CLI 직접 실행 전용."""
+    """평문을 파일, 터미널로만 내보내고 저장 경로를 돌려준다. print_plain 은 CLI 직접 실행 전용."""
     text = _render_plaintext(pt)
     revealed_to = None
     if reveal_file:
@@ -107,7 +106,6 @@ def _emit_plaintext(wallet: str, pt, reveal_file: str, print_plain: bool, run_su
 
 
 def check_installed() -> dict:
-    """확장 ID 를 아는 지갑별 이 PC 설치 여부(CLI 용)."""
     avail = set(_wp.available())
     return {"installed": {w: (w in avail) for w in WALLETS},
             "note": _L("설치=해당 확장의 Local Extension Settings/IndexedDB 에서 LevelDB 가 읽힘.",
@@ -166,7 +164,6 @@ _MAX_FAILURE_KINDS = 5
 
 
 def _failure_groups(failures: list) -> list:
-    """같은 실패 보고끼리 묶어 많은 순으로."""
     counts = Counter(json.dumps(f, ensure_ascii=False, sort_keys=True) for f in failures)
     return [{**json.loads(k), "count": n} for k, n in counts.most_common(_MAX_FAILURE_KINDS)]
 
@@ -213,7 +210,7 @@ def _candidates(password, passwords, password_file) -> list:
 
 
 def _precheck(wallet: str, ext_id: str) -> dict | None:
-    """지원 지갑·설치 여부 확인. 막히면 결과 dict, 통과면 None."""
+    """지원 지갑, 설치 여부 확인. 막히면 결과 dict, 통과면 None."""
     if not ext_id and wallet not in WALLETS:
         return {"wallet": wallet, "error": _L(
             f"지원 지갑 아님. {list(WALLETS)} 중 하나. (임의 확장은 ext_id 로 준다)",
@@ -279,7 +276,6 @@ def _success_note(mnem, indirection) -> str:
 
 def _success_result(wallet: str, target: str, pt, label, tried: int, total: int,
                     reveal_file: str, print_plain: bool, reveal_suffix: str) -> dict:
-    """복호화 성공 시 결과 dict. 평문은 파일·터미널로만 내보낸다."""
     mnem, indirection, need_review = _classify_plaintext(pt, target)
     revealed_to = _emit_plaintext(wallet, pt, reveal_file, print_plain, reveal_suffix)
     out = {
@@ -315,7 +311,6 @@ def _success_result(wallet: str, target: str, pt, label, tried: int, total: int,
 
 
 def _no_match_result(wallet: str, tried: int, total: int, failures: list) -> dict:
-    """모든 후보가 실패했을 때. 실패는 종류별로 묶어 보고한다."""
     from decryptors.generated_runner import failure_summary
     groups = _failure_groups(failures)
     return {
@@ -340,7 +335,7 @@ def _no_match_result(wallet: str, tried: int, total: int, failures: list) -> dic
 def run(wallet: str, password: str = "", passwords=None, password_file: str = "",
         reveal_file: str = "", print_plain: bool = False, decryptor_path: str = "",
         extractor_path: str = "", ext_id: str = "", reveal_suffix: str = "") -> dict:
-    """설치 vault 에 비밀번호 후보를 차례로 시도하고 성공 여부·지문·저장 경로만 반환한다."""
+    """설치 vault 에 비밀번호 후보를 차례로 시도하고 성공 여부, 지문, 저장 경로만 반환한다."""
     wallet = (wallet or "").strip().lower()
     blocked = _precheck(wallet, ext_id)
     if blocked is not None:

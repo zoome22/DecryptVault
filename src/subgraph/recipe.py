@@ -1,4 +1,4 @@
-"""노드 소스에서 암호 레시피 조각(KDF 파라미터·cipher·vault 필드)을 뽑고 키 체인을 따라간다."""
+"""노드 소스에서 암호 레시피 조각(KDF 파라미터, cipher, vault 필드)을 뽑고 키 체인을 따라간다."""
 
 import re
 
@@ -88,7 +88,7 @@ _RUNTIME_PARAM_RE = re.compile(
 )
 
 
-# 복호화 레시피 조각: cipher·KDF 이름, vault 필드 경로, iv·salt 길이, MAC 방식.
+# 복호화 레시피 조각: cipher, KDF 이름, vault 필드 경로, iv, salt 길이, MAC 방식.
 _CIPHER_LITERAL_RE = re.compile(r'["\'](aes-\d{3}-(?:gcm|ctr|cbc|ccm))["\']', re.I)
 _CIPHER_WEBCRYPTO_RE = re.compile(r'name\s*:\s*["\'](aes-(?:gcm|ctr|cbc))["\']', re.I)
 _CIPHER_NODE_RE = re.compile(r'createDecipher(?:iv)?\(\s*["\']([a-z0-9-]+)["\']', re.I)
@@ -103,7 +103,7 @@ _MAC_RE = re.compile(r'(keccak256|keccak_?256|sha3_?256|createHmac|hmac|timingSa
 
 def extract_crypto_recipe(source):
     """노드 소스의 복호화 레시피 조각을 {name, provenance, value} 목록으로 뽑는다.
-    provenance: cipher / kdf / vault_field / byte_length(iv·salt·nonce 길이) / mac."""
+    provenance: cipher / kdf / vault_field / byte_length(iv, salt, nonce 길이) / mac."""
     out = []
     seen = set()
 
@@ -122,7 +122,7 @@ def extract_crypto_recipe(source):
     if _SECRETBOX_RE.search(source):
         put("cipher", "cipher", "xsalsa20-poly1305(secretbox)")
     for m in _VAULT_FIELD_RE.findall(source):
-        # 라우팅·URL 경로를 거르려고 암호 키워드가 든 경로만 받는다
+        # 라우팅, URL 경로를 거르려고 암호 키워드가 든 경로만 받는다
         if any(h in m.lower() for h in (
             "crypto", "cipher", "kdf", "mac", "salt", "iv", "nonce",
             "ciphertext", "digest", "tag", "params",
@@ -154,14 +154,14 @@ _CIPHER_ALG_VALUES = {
 }
 _ENCODING_VALUES = {"utf-8", "utf8", "hex", "base64", "latin1", "ascii", "binary"}
 
-# 암호 파라미터를 추출할 소스의 최대 길이. 복호화·KDF·MAC 루틴은 수백~수천 자이고, 수십만 자인
+# 암호 파라미터를 추출할 소스의 최대 길이. 복호화, KDF, MAC 루틴은 수백~수천 자이고, 수십만 자인
 # 모듈 래퍼에서는 한 글자 속성이 파라미터로 잘못 잡힌다.
 _MAX_RECIPE_SOURCE_LEN = 8000
 
 
 def resolve_freevar_recipe(fid, source, jelly, sources, range_index, cache):
     """자유변수로 넘긴 cipher/encoding 이름을 scope-const 로 풀어 (name, 'scope-const', value) 목록으로.
-    알려진 알고리즘·인코딩 이름으로 풀린 값만 받는다."""
+    알려진 알고리즘, 인코딩 이름으로 풀린 값만 받는다."""
     out = []
     seen = set()
 
@@ -189,7 +189,7 @@ def resolve_freevar_recipe(fid, source, jelly, sources, range_index, cache):
 
 
 # KDF 파라미터 자리의 자유변수(iterations:r 에서 const r=3e5 등)도 같은 방식으로 푼다.
-# 이름은 RFC 8018·RFC 7914·WebCrypto 의 표준 파라미터 이름만, 값은 숫자만 받는다.
+# 이름은 RFC 8018, RFC 7914, WebCrypto 의 표준 파라미터 이름만, 값은 숫자만 받는다.
 _FREEVAR_KDFPARAM_RE = re.compile(
     r'(?<![\w$.])(iterations|N|r|p|c|dkLen|dklen|keylen)\s*:\s*([A-Za-z_$][\w$]*)(?![\w$]|\s*[.(\[])'
 )

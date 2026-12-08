@@ -28,7 +28,7 @@ with contextlib.suppress(Exception):
 
 
 class Stop(Exception):
-    """이 실행에서 더 진행하지 않는다. 메시지는 요약 상태."""
+    pass
 
 
 def _parse_args(argv=None) -> argparse.Namespace:
@@ -77,7 +77,6 @@ def _prepare_package(mcp, args, pkg: Path) -> None:
 
 
 def _selection(sl, args) -> tuple[str, str]:
-    """(func_id, 답 원문)."""
     if not args.selection_file:
         return args.func_id, ""
     answer = Path(args.selection_file).read_text(encoding="utf-8")

@@ -33,8 +33,6 @@ button:disabled { opacity:.38; cursor:not-allowed; }
 .flow-title { color: #f0f3ff; font-size: 12px; font-weight: 700; margin-bottom: 5px; }
 .flow-text { color: #98a2bd; font-size: 11px; line-height: 1.45; }
 .flow-list { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
-.flow-path { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 7px; }
-.flow-arrow { color: #58627e; font-size: 11px; }
 .flow-node { border: 1px solid #3a4158; background: #1d2333; color: #d8def3; font-family: Consolas, monospace; font-size: 10px; padding: 3px 6px; border-radius: 4px; cursor: pointer; }
 .flow-node:hover { border-color: #6f8cff; color: #fff; }
 .flow-node.storage { border-color: #2980b977; color: #8fc7ff; }
@@ -60,7 +58,6 @@ svg#graph { width: 100%; height: 100%; }
 .candidate-mode { color:#ffb46f; font-size:9px; border:1px solid #8a5425; border-radius:10px; padding:2px 6px; white-space:nowrap; }
 .candidate-mode.candidate-selected { color:#9db2ff; border-color:#4d65b0; }
 .candidate-help { color:#78839d; font-size:10px; line-height:1.35; margin-bottom:7px; }
-#candidate-list { display:block; }
 #filter-box { padding: 8px 14px; border-bottom: 1px solid #2a2d3a; }
 #filter-box input { width: 100%; background: #1e2130; border: 1px solid #3a3d4a; color: #ccc; font-size: 12px; padding: 5px 8px; border-radius: 4px; }
 #sidebar-header { padding: 10px 14px; font-size: 12px; font-weight: 600; color: #aaa; border-bottom: 1px solid #2a2d3a; background: #181c27; }
@@ -88,7 +85,6 @@ svg#graph { width: 100%; height: 100%; }
 .link.search-link { stroke: #ffd84d; stroke-width: 2.4; opacity: .95; }
 .search-ring-hit { fill: none; stroke: #ffd84d; stroke-width: 3; stroke-dasharray: 2 2; pointer-events: none; }
 .search-ring-neighbor { fill: none; stroke: #71d1ff; stroke-width: 1.7; opacity: .85; pointer-events: none; }
-/* ── 라이트 테마(흰 배경): body.light. 기본값은 생성 시 --theme, 실행 중엔 Theme 버튼·?theme=light|dark ── */
 body.light { background:#ffffff; color:#1f2430; }
 body.light #header { background:#f6f7fa; border-bottom-color:#d9dde6; }
 body.light #header h1 { color:#111; }
@@ -104,7 +100,6 @@ body.light #flow-panel { background:#f8f9fb; border-bottom-color:#d9dde6; }
 body.light .flow-card { background:#ffffff; border-color:#d9dde6; }
 body.light .flow-title, body.light .candidate-title { color:#141824; }
 body.light .flow-text, body.light .candidate-help { color:#5a6275; }
-body.light .flow-arrow { color:#9aa2b5; }
 body.light .flow-node { background:#f3f5f9; border-color:#c3c9d6; color:#232a3a; }
 body.light .flow-node:hover { border-color:#3b5bdb; color:#000; }
 body.light .flow-node.storage { border-color:#2980b9; color:#1d6aa0; }
@@ -145,7 +140,7 @@ body.light [style*="color:#9db2ff"] { color:#2f4fc4 !important; }
 body.light [style*="background:#243056"] { background:#e6ecff !important; }
 body.light [style*="color:#4ecb7a"] { color:#1e7a44 !important; }
 body.light [style*="background:#1a3a2a"] { background:#e5f6ec !important; }
-/* SVG: CSS 속성이 d3 의 presentation attribute 보다 우선한다 */
+/* SVG 는 CSS 가 d3 의 presentation attribute 보다 우선하므로 여기서 덮어쓴다 */
 body.light .link { stroke:#c3c9d6; }
 body.light .link.core { stroke:#e67e22; }
 body.light .link.candidate, body.light .link.hl { stroke:#3b5bdb; }
@@ -258,7 +253,6 @@ function flowButtons(items, cls, limit=8) {
   ).join('');
 }
 
-
 function renderFlowPanel() {
   const panel = document.getElementById('flow-panel');
   const storage = FLOW.storage_entrypoints || [];
@@ -297,7 +291,6 @@ function renderCandidatePanel() {
   });
 }
 
-// 화살표 마커
 const defs = svg.append('defs');
 ['arrow','arrow-main','arrow-hl'].forEach((id,i) => {
   defs.append('marker').attr('id',id)
@@ -309,12 +302,10 @@ const defs = svg.append('defs');
 });
 
 const root = svg.append('g');
-// 하나의 zoom 동작을 공유해야 Reset/포커스 이동이 실제 그래프 레이어에 반영된다
-// (매번 새 d3.zoom() 을 만들면 zoom 리스너가 없어 화면이 움직이지 않는다).
+// zoom 동작을 하나만 공유해야 Reset/포커스 이동이 그래프 레이어에 반영된다.
 const zoom = d3.zoom().scaleExtent([0.03,5]).on('zoom', e => root.attr('transform', e.transform));
 svg.call(zoom);
 
-// 그래프 전체가 화면에 들어오도록 확대/이동
 function fitView(duration=400) {
   const nodes = nodeEl ? nodeEl.data() : [];
   if (!nodes.length || !W || !H) return;
@@ -331,7 +322,6 @@ function fitView(duration=400) {
   svg.transition().duration(duration).call(zoom.transform, t);
 }
 
-// 노드 모양 helpers
 function hexPath(r) {
   return d3.range(6).map(i => {
     const a = Math.PI/3*i - Math.PI/6;
@@ -390,8 +380,7 @@ function mainMarker(d) {
   return FLOW_EDGE_KEYS.has(edgeKey(d)) ? 'url(#arrow-main)' : 'url(#arrow)';
 }
 
-// 논문 그림용 계층 배치: candidate 내부 caller→callee 방향을 왼쪽→오른쪽 열로 고정한다.
-// force-directed layout처럼 노드가 한 점에 뭉치거나 방향이 뒤섞이지 않게 한다.
+// 논문 그림용 계층 배치: caller→callee 를 왼쪽→오른쪽 열로 고정한다.
 function layoutPaperNodes(nodes, edges) {
   const ids=new Set(nodes.map(n=>n.id));
   const outs=new Map(nodes.map(n=>[n.id,[]]));
@@ -471,7 +460,6 @@ function buildGraph(nodes, edges) {
 
   ng.each(function(d) { drawNode(d3.select(this), d); });
 
-  // 두 줄 레이블: 파일명 + #ID:Lcol
   const lg = root.append('g').selectAll('g')
     .data(nodes).join('g').attr('pointer-events','none');
 
@@ -539,7 +527,6 @@ function restoreMainHighlight() {
   document.getElementById('candidate-mode').textContent = 'LLM MAIN';
 }
 
-// 선택된 복호화 후보의 경로만 강조 (나머지는 흐리게). 사용자가 후보를 클릭할 때만 적용.
 let selectedCandIdx = null;
 function highlightCandidate(idx) {
   const cands = FLOW.decrypt_candidates || [];
@@ -571,15 +558,11 @@ function focusNode(fid) {
     svg.transition().duration(350).call(zoom.transform, t);
   }
 }
-svg.on('click', () => {
-  restoreMainHighlight();
-});
+svg.on('click', restoreMainHighlight);
 
-// Tooltip
 const tip = document.getElementById('tip');
 function showTip(ev,d) {
-  const roleStr = d.role ? ` [${d.role}]` : '';
-  tip.innerHTML = `<b>func ${d.id}</b>${d.is_seed?' <span style="color:#e67e22">◆ SEED</span>':''}${roleStr}<br><span style="color:#777">${d.file||d.location}</span>`;
+  tip.innerHTML = `<b>func ${d.id}</b>${d.is_seed?' <span style="color:#e67e22">◆ SEED</span>':''}${d.role ? ` [${d.role}]` : ''}<br><span style="color:#777">${d.file||d.location}</span>`;
   tip.style.display='block'; moveTip(ev);
 }
 function moveTip(ev) { tip.style.left=(ev.clientX+14)+'px'; tip.style.top=(ev.clientY+8)+'px'; }
@@ -603,7 +586,6 @@ function showEdgeDetail(d) {
   document.getElementById('sidebar-header').textContent='Edge detail';
 }
 
-// Detail panel with beautify
 function showDetail(d) {
   const p = document.getElementById('node-detail');
   const badges = Object.entries(d.matched_keywords||{}).map(([g,kws])=>{
@@ -639,7 +621,6 @@ function showDetail(d) {
   ].sort((a,b)=>a.dir.localeCompare(b.dir)||(+a.other)-(+b.other));
   const connections=`<div class="conn-list">${connRows.slice(0,50).map(x=>`<button class="conn-row" data-edge-key="${x.e.caller}->${x.e.callee}"><span class="${x.dir==='IN'?'conn-dir-in':'conn-dir-out'}">${x.dir}</span><span>${x.e.caller} &rarr; ${x.e.callee}</span><span class="conn-type">${(x.e.edge_types||[]).join(',')||'call'}</span></button>`).join('')||'<div class="placeholder">연결 없음</div>'}</div>`;
 
-  // Beautify source
   const rawSrc = d.source || '';
   let prettyCode = '';
   if (rawSrc) {
@@ -653,7 +634,6 @@ function showDetail(d) {
     ? `<div class="detail-label" style="margin-top:10px">Source <span style="color:#5b7fff;font-size:9px">(beautified)</span>${d.source_truncated ? `<span style="color:#e0b060;font-size:9px"> &middot; first ${rawSrc.length.toLocaleString()} of ${d.source_truncated.toLocaleString()} chars (full source in JSON)</span>` : ''}</div><div class="snippet-box">${esc(prettyCode)}</div>`
     : '';
 
-  // 알고리즘 & 파라미터 패널
   const algoBadges = (d.algos||[]).map(a =>
     `<span class="badge" style="background:#1a3a2a;color:#4ecb7a;border:1px solid #2a6a4a">${a}</span>`
   ).join('');
@@ -665,7 +645,7 @@ function showDetail(d) {
     </div>`
   ).join('');
 
-  // traced 는 {arg_i: [ {name, value, provenance, from}, ... ]} — 인자별 여러 호출부 기록
+  // traced: {arg_i: [{name, value, provenance, from}, ...]} — 인자마다 호출부가 여럿일 수 있다
   const tracedRows = Object.entries(d.traced||{}).flatMap(([k,recs]) =>
     (Array.isArray(recs) ? recs : [recs]).slice(0, 6).map(v =>
     `<div style="display:flex;gap:8px;margin-bottom:3px;font-size:11px">
@@ -710,9 +690,7 @@ function esc(s) { return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>
 function enterPaperMode(cand, figureTitle='Vault decryption subgraph') {
   if (!cand) return;
   PAPER_MODE=true;
-  // 논문 그림은 data-flow closure 전체가 아니라 candidate가 명시한 핵심 paths의 합집합만
-  // 그린다. closure에는 Phantom의 별도 storage 동기화 컴포넌트처럼 decrypt 경로와
-  // 무관한 가지가 섞일 수 있으므로, 전체 후보 크기는 캡션에만 보존한다.
+  // closure 에는 decrypt 경로와 무관한 가지가 섞일 수 있어 후보의 핵심 paths 합집합만 그린다.
   const corePaths=(cand.paths||[]).filter(p=>Array.isArray(p)&&p.length);
   const coreNodes=new Set(corePaths.flat());
   const coreEdges=new Set();
@@ -785,13 +763,11 @@ function applySearchHighlight() {
     `Node detail${searchTerm ? ' - search hits: ' + searchHitIds.size : ''}`;
 }
 
-// Search highlighter: keep the full graph visible and point matching source/id/file nodes.
 document.getElementById('search').addEventListener('input', e => {
   searchTerm = e.target.value.trim().toLowerCase();
   applySearchHighlight();
 });
 
-// Controls
 function getLd() { return +document.getElementById('ld').value; }
 function getCh() { return +document.getElementById('ch').value; }
 document.getElementById('ld').addEventListener('input', e => {
@@ -803,7 +779,6 @@ document.getElementById('ch').addEventListener('input', e => {
   sim&&sim.force('charge').strength(getCh())&&sim.alpha(0.3).restart();
 });
 document.getElementById('btn-reset').onclick = () => fitView();
-// 패널 접기/펴기·창 크기 변경 시 그래프 영역 크기와 중심을 다시 잡는다
 function relayout() {
   W = ga.clientWidth; H = ga.clientHeight;
   if (!sim) return;
@@ -813,9 +788,7 @@ function relayout() {
   if (!frozen) sim.alpha(0.1).restart();
   fitView(300);
 }
-document.getElementById('btn-main').onclick = () => {
-  restoreMainHighlight();
-};
+document.getElementById('btn-main').onclick = restoreMainHighlight;
 document.getElementById('btn-paper').onclick = () => {
   const cand=(FLOW.decrypt_candidates||[])[selectedCandIdx];
   enterPaperMode(cand, `Vault decryption candidate · func ${cand?.decrypt_function_id||''}`);
@@ -858,8 +831,7 @@ if (paperCand) {
   enterPaperMode(paperCand, query.get('figure_title')||`Vault decryption subgraph · func ${paperFunc}`);
 } else {
   buildGraph(RAW.nodes.map(n=>({...n})), RAW.edges);
-  // 첫 화면은 실제 LLM 패키지로 전달되는 main_nodes/main_edges 범위를 선택한다.
-  // 후보 랭킹은 오른쪽 상시 패널에서 별도로 비교하며, 후보 순서는 판정이 아니다.
+  // 첫 화면은 LLM 패키지에 실제로 들어가는 main_nodes/main_edges 범위를 강조한다.
   restoreMainHighlight();
 }
 </script>

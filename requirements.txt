@@ -1,10 +1,9 @@
-# MCP 서버 + 복호화기 실행에 필요한 서드파티 패키지.
-# (후보 추출 엔진 jelly_subgraph_v2.py 자체는 표준 라이브러리만 사용)
-mcp>=2            # MCP 서버(jelly_mcp.py) — LLM 호스트 연결 (MCPServer: mcp 2.x API)
-cryptography      # PBKDF2/AES-GCM (browser-passworder, keystore)
-pycryptodome      # Crypto.Cipher.AES, Crypto.Hash.keccak (keystore v3)
-pynacl            # NaCl secretbox XSalsa20-Poly1305 (Phantom)
-base58            # Phantom vault 인코딩
-mnemonic          # BIP39 entropy→니모닉 (교차검증 평문 비교에 필수)
-cramjam           # 정답지 LevelDB 압축 해제(snappy/zstd/zlib)
+mcp>=2
+cryptography
+pycryptodome
+pynacl
+base58
+mnemonic
+cramjam
+argon2-cffi
 jsbeautifier>=2.0.3

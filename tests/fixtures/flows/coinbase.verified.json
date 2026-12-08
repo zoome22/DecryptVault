@@ -1,0 +1,157 @@
+{
+  "title": "Coinbase Wallet decrypt flow",
+  "context": "Coinbase Wallet browser extension — seed vault decryption (secrets-id store)",
+  "selected_function": "27818",
+  "scheme": "base64 → PBKDF2-HMAC-SHA256 → AES-256-GCM → UTF-8 decode",
+  "inputs": {
+    "llm_json": "tests/fixtures/pkgs/coinbase_llm.json",
+    "jelly": "jelly/coinbase-3.151.0/callgraph/extension.callgraph.json",
+    "src_dir": "jelly/coinbase-3.151.0/src"
+  },
+  "stages": [
+    {
+      "slot": "①",
+      "kind": "storage",
+      "functions": [
+        "27818"
+      ],
+      "title": "Vault load",
+      "title_ko": "Vault load",
+      "subtitle": "{secret, salt, passwordIv}; secret=base64, salt×32, iv×12",
+      "evidence": "The function receives the stored record as an object {secret, salt, passwordIv}. secret is the ciphertext (stored as a base64 string, str(124,base64)) converted to bytes with c(t). salt (×32 ints) and passwordIv (×12 ints) are passed straight through as byte buffers.",
+      "store": "secrets-id store, key mnemonic/ETH/<address>"
+    },
+    {
+      "slot": "②",
+      "kind": "kdf",
+      "functions": [
+        "27818",
+        "27805"
+      ],
+      "title": "Key derivation",
+      "title_ko": "Key derivation",
+      "subtitle": "PBKDF2(pw, salt, 300000, SHA-256) -> AES-GCM 256-bit key",
+      "evidence": "Password e is UTF-8 encoded with l.encode(e), then crypto.subtle.importKey(\"raw\", pw, \"PBKDF2\") and deriveKey({name:\"PBKDF2\", salt: record.salt, iterations: r=300000, hash:\"SHA-256\"}) yield a 256-bit AES-GCM key. Salt comes from the stored record; iteration count r=300000 is a module constant."
+    },
+    {
+      "slot": "③",
+      "kind": "decrypt",
+      "functions": [
+        "27818"
+      ],
+      "title": "AES-GCM decryption",
+      "title_ko": "AES-GCM decryption",
+      "subtitle": "AES-256-GCM(key, iv=passwordIv, secretBytes)",
+      "evidence": "crypto.subtle.decrypt({name:\"AES-GCM\", iv: record.passwordIv}, key, secretBytes). AES-256-GCM with IV from the record. WebCrypto checks the 128-bit GCM tag appended to the ciphertext implicitly and throws on mismatch; there is no separate MAC."
+    },
+    {
+      "slot": "④",
+      "kind": "verify",
+      "functions": [
+        "27818"
+      ],
+      "title": "Plaintext interpretation",
+      "title_ko": "Plaintext interpretation",
+      "subtitle": "u.decode(p) -> UTF-8 string (seed vault secret)",
+      "evidence": "u.decode(p) turns the plaintext bytes into a UTF-8 string returned as the decrypted seed vault secret. Whether the string is a bare mnemonic or JSON is unconfirmed."
+    }
+  ],
+  "llm_analysis": {
+    "summary": "Coinbase Wallet's seed vault secret is decrypted by deriving a 256-bit AES-GCM key from the password with PBKDF2-HMAC-SHA256 (300000 iters, record salt), then AES-256-GCM decrypting the base64 ciphertext using the record's passwordIv, and UTF-8 decoding the result.",
+    "why_selected": "func 27818 is the only candidate covering all four stages with record-sourced values: secret, salt and passwordIv all come from the stored vault record. Its sibling 27822 performs the same steps but derives salt (h()) and IV (f()) not from the record (legacy path). Other candidates are SDK, storage or library code with no password-based decryption flow.",
+    "reconstruction": "① Vault load: object {secret, salt, passwordIv}; secret is base64 ciphertext (c(t)), salt ×32 bytes, passwordIv ×12 bytes. ② KDF: UTF-8 password → importKey PBKDF2 → deriveKey PBKDF2 SHA-256, 300000 iters, record salt → 256-bit AES-GCM key. ③ Decryption: AES-256-GCM with iv=passwordIv, implicit 128-bit tag check. ④ Plaintext: UTF-8 decode of decrypted bytes.",
+    "uncertainty": "Ciphertext encoding c(t) inferred as base64 from the stored value (str(124,base64)); password encoding assumed UTF-8 TextEncoder; whether the plaintext string is a bare mnemonic or JSON is unconfirmed.",
+    "rejected_candidates": [
+      {
+        "function": "27822",
+        "reason": "Same PBKDF2/AES-GCM steps but salt (h()) and IV (f()) are not sourced from the record — legacy path."
+      }
+    ]
+  },
+  "decryptor_path": "tests/fixtures/decryptors/coinbase__func27818.py",
+  "wallet_key": "coinbase",
+  "run_index": 1,
+  "evidence_functions": [
+    "27805",
+    "27818"
+  ],
+  "ungrounded_declared_functions": [],
+  "grounding_methods": {
+    "27805": "package_verified",
+    "27818": "package_verified"
+  },
+  "selection_record": {
+    "type": "response",
+    "id": "e1592007329f",
+    "at_utc": "2026-12-07T09:56:07.538915+00:00",
+    "llm_json": "tests/fixtures/pkgs/coinbase_llm.json",
+    "func_id": "27818",
+    "source": "mcp.codify",
+    "model": null,
+    "parsed": {
+      "select": "27818",
+      "kdf": "PBKDF2-HMAC-SHA256 (300000 iterations, salt from the record, 256-bit key)",
+      "cipher": "AES-256-GCM (IV = record.passwordIv)",
+      "stages": [
+        {
+          "slot": "①",
+          "round": 1,
+          "kind": "storage",
+          "text": "Vault load: the function receives the stored record as an object `{secret, salt, passwordIv}`. `secret` is the ciphertext and is converted to bytes with `c(t)`; that encoding (hex or base64) is unconfirmed. `salt` and `passwordIv` are passed straight through as byte buffers. Where the record is stored (storage location and key) is unconfirmed.",
+          "functions": [
+            "27818"
+          ],
+          "status": "ok"
+        },
+        {
+          "slot": "②",
+          "round": 1,
+          "kind": "kdf",
+          "text": "KDF: the password `e` (a closure variable) is encoded to bytes with `l.encode(e)`, probably UTF-8 TextEncoder (unconfirmed). `crypto.subtle.importKey(\"raw\", pw, \"PBKDF2\")` is followed by `deriveKey({name:\"PBKDF2\", salt: record.salt, iterations: r=300000, hash:\"SHA-256\"})`, which yields a 256-bit AES-GCM key. The salt comes from the stored record. The iteration count is the constant `r`=300000 in the KDF module, not a record value.",
+          "functions": [
+            "27818",
+            "27805"
+          ],
+          "status": "ok"
+        },
+        {
+          "slot": "③",
+          "round": 1,
+          "kind": "decrypt",
+          "text": "Decryption: `crypto.subtle.decrypt({name:\"AES-GCM\", iv: record.passwordIv}, key, secretBytes)`. AES-256-GCM uses the IV from the record. WebCrypto checks the GCM tag implicitly: the tag is expected appended to the ciphertext (128-bit by default), and the call throws if it doesn't match. There is no separate MAC.",
+          "functions": [
+            "27818"
+          ],
+          "status": "ok"
+        },
+        {
+          "slot": "④",
+          "round": 1,
+          "kind": "verify",
+          "text": "Plaintext interpretation: `u.decode(p)` turns the plaintext bytes into a string (probably TextDecoder UTF-8), which is returned as the decrypted seed vault secret. Whether that string is a mnemonic or JSON, and any fields parsed from it, is unconfirmed.",
+          "functions": [
+            "27818"
+          ],
+          "status": "ok"
+        }
+      ],
+      "stage_issues": []
+    },
+    "response": "**Reason:** func 27818 is the only candidate that covers all four stages with record-sourced values: it takes `secret`, `salt` and `passwordIv` from the stored vault record and runs them through PBKDF2 (300000 iterations), AES-GCM decryption and decoding. Its sibling 27822 does the same steps, but its salt (`h()`) and IV (`f()`) don't come from the record (this is the legacy path). The other candidates are SDK, storage or library code with no password-based decryption flow.\n\n**Analysis:**\n①Vault load: the function receives the stored record as an object `{secret, salt, passwordIv}`. `secret` is the ciphertext and is converted to bytes with `c(t)`; that encoding (hex or base64) is unconfirmed. `salt` and `passwordIv` are passed straight through as byte buffers. Where the record is stored (storage location and key) is unconfirmed. {func 27818}\n②KDF: the password `e` (a closure variable) is encoded to bytes with `l.encode(e)`, probably UTF-8 TextEncoder (unconfirmed). `crypto.subtle.importKey(\"raw\", pw, \"PBKDF2\")` is followed by `deriveKey({name:\"PBKDF2\", salt: record.salt, iterations: r=300000, hash:\"SHA-256\"})`, which yields a 256-bit AES-GCM key. The salt comes from the stored record. The iteration count is the constant `r`=300000 in the KDF module, not a record value. {func 27818, func 27805}\n③Decryption: `crypto.subtle.decrypt({name:\"AES-GCM\", iv: record.passwordIv}, key, secretBytes)`. AES-256-GCM uses the IV from the record. WebCrypto checks the GCM tag implicitly: the tag is expected appended to the ciphertext (128-bit by default), and the call throws if it doesn't match. There is no separate MAC. {func 27818}\n④Plaintext interpretation: `u.decode(p)` turns the plaintext bytes into a string (probably TextDecoder UTF-8), which is returned as the decrypted seed vault secret. Whether that string is a mnemonic or JSON, and any fields parsed from it, is unconfirmed. {func 27818}\n\nselect=27818\nkdf=PBKDF2-HMAC-SHA256 (300000 iterations, salt from the record, 256-bit key)\ncipher=AES-256-GCM (IV = record.passwordIv)",
+    "prompt_sha256": "5df5fb94e78ca27c02d47c041d42d90ae43583c98ee7c0101aae670c8e11e031",
+    "prompt_path": "5df5fb94e78c.txt",
+    "prompt_version": "v12-en"
+  },
+  "xai_provenance": {
+    "generated_by": "jelly_mcp.export_verified_flow",
+    "generated_at_utc": "2026-12-07T09:56:48.050058+00:00",
+    "fixture": false
+  },
+  "algorithm": [
+    "password  = user password",
+    "ciphertext, salt, iv = GetValuesFromVault(CIPHERTEXT, SALT, IV)",
+    "key       = PBKDF2-HMAC-SHA256(password, salt, 300000, 256)",
+    "plaintext = AES-256-GCM-Decrypt(ciphertext, key, iv)"
+  ],
+  "algorithm_text": "password  = user password\nciphertext, salt, iv = GetValuesFromVault(CIPHERTEXT, SALT, IV)\nkey       = PBKDF2-HMAC-SHA256(password, salt, 300000, 256)\nplaintext = AES-256-GCM-Decrypt(ciphertext, key, iv)"
+}

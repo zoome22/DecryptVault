@@ -1,17 +1,14 @@
-# ── 대용량 입력 (별도 전송: jelly.7z) ──────────────────────────────────
-# jelly/ : Jelly 콜그래프 + 통합 소스(~488MB). GitHub 용량 한계를 넘어 레포에 넣지 않는다.
-#          jelly.7z 를 받아 레포 루트에 풀면 jelly/ 가 생기고 재현이 가능해진다.
+# 대용량 입력 (별도 전송: jelly.7z)
+# jelly.7z 를 레포 루트에 풀면 생긴다(~488MB).
 jelly/
 
-# ── 파이프라인 산출물 (전부 재생성 가능) ────────────────────────────────
+# 파이프라인 산출물 (전부 재생성 가능)
 out/
 *.callgraph.json
 jelly_result.json
 subgraph_llm.json
-# 데모 예제(합성·소용량)는 clone 배포에 포함 — 위 *.callgraph.json 무시의 예외
-!examples/**
 
-# ── 압축본 (별도 전송용, 레포 제외) ─────────────────────────────────────
+# 압축본 (별도 전송용, 레포 제외)
 *.7z
 *.zip
 *.tar
@@ -19,19 +16,16 @@ subgraph_llm.json
 *.gz
 *.rar
 
-# ── 전달 vault 번들 (실제 암호화 지갑 포함 — 절대 커밋 금지) ─────────────
-# vault_transfer/ : 확장 미설치 PC 로 전달하는 실제 vault(LevelDB) 번들.
-#                   실제 암호화 자산을 포함하므로 레포에 올리지 않는다(별도 전송).
+# 전달 vault 번들 (실제 암호화 지갑 포함 — 절대 커밋 금지)
 vault_transfer/
 vault/
 
-# ── 비밀 입출력 폴더 (secrets/) ─────────────────────────────────────────
-# 폴더째 제외 — 실제 비밀번호 입력(pw.txt)·복호화 평문(output.<지갑>.txt)은 커밋되지 않는다.
-# 양식 pw.txt.example 만 추적한다.
-secrets/*
-!secrets/pw.txt.example
+# 비밀번호·복호화 평문 (어느 폴더든)
+**/secrets/*
+!/secrets/pw.txt.example
+**/output.*.txt
 
-# ── 임시/캐시 ───────────────────────────────────────────────────────────
+# 임시/캐시
 __pycache__/
 *.pyc
 *.pyo
@@ -39,17 +33,24 @@ __pycache__/
 *.bak
 *.tmp
 *.html
-# HTML 템플릿은 생성물이 아니라 엔진 소스이므로 추적(위 *.html 예외)
-!src/visualize/subgraph_template.html
+!src/subgraph/subgraph_template.html
 
-# ── 로컬 설정 ───────────────────────────────────────────────────────────
+# 로컬 설정
 .mcp.json
 .vscode/
 .idea/
 .ruff_cache/
 
-# ── 날짜별 로컬 백업/번들 (재생성 가능·평문 포함 가능 — 커밋 금지) ──────────
+# 날짜별 로컬 백업/번들 (재생성 가능·평문 포함 가능 — 커밋 금지)
 out_prev_*/
 paper_bundle_*/
-# 로컬 에이전트 설정
 .codex/
+
+# 로컬 연구·백업 자료 (배포 제외)
+_archive_prior_runs/
+_backup_*/
+final_run_en/
+trust_stage2_rerun_1207/
+그림교체_1129/
+*.hwp
+.pytest_cache/

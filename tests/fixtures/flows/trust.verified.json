@@ -1,0 +1,283 @@
+{
+  "title": "Trust Wallet decrypt flow",
+  "context": "Trust Wallet browser extension; two-stage vault: outer trust:vault (AES-GCM) decrypts to an index pointing to an inner wallet-core keystore-v3 StoredKey (scrypt + AES-128-CTR) holding the seed phrase.",
+  "selected_function": "110409",
+  "scheme": "PBKDF2-HMAC-SHA512 → PBKDF2-HMAC-SHA256 → AES-256-GCM → scrypt → AES-128-CTR → keccak256(MAC)",
+  "inputs": {
+    "llm_json": "tests/fixtures/pkgs/trust_llm.json",
+    "jelly": "jelly/trust/jelly_result.json",
+    "src_dir": "jelly/trust"
+  },
+  "stages": [
+    {
+      "slot": "①",
+      "kind": "storage",
+      "functions": [
+        "113920",
+        "113765",
+        "113766",
+        "60128"
+      ],
+      "title": "Outer vault load",
+      "title_ko": "Outer vault load",
+      "subtitle": "record['trust:vault'] -> {data, iv, salt} (Base64)",
+      "evidence": "Stage-1 load() reads storageService.get(jA.STORAGE_KEY)='trust:vault'; stored JSON string values are parsed into an object, a missing record throws Cve(Ape); the record is re-stringified and parsed in decrypt into {data, iv, salt}, all Base64 strings.",
+      "store": "chrome.storage key 'trust:vault' = {data, iv, salt} Base64; salt for the password hash in 'trust:pbkdf2'.{salt} (0x-hex)"
+    },
+    {
+      "slot": "②",
+      "kind": "kdf",
+      "functions": [
+        "113937",
+        "113938",
+        "113893",
+        "113872",
+        "113864",
+        "113865"
+      ],
+      "title": "Password hash (pre-hash)",
+      "title_ko": "Password hash (pre-hash)",
+      "subtitle": "'0x'+hex(PBKDF2-HMAC-SHA512(pw, salt, 20000, 512))",
+      "evidence": "hashPassword reads the hex salt from storageService.get(jA.PBKDF2_KEY)='trust:pbkdf2'.salt, HexCoding.decode to bytes, runs PBKDF2-HMAC-SHA512 over the UTF-8 password with iterations=20000 and dkLen=512 bytes, then HexCoding.encode ('0x'+lowercase hex). This hashed string (skipped only when a pre-hashed flag is set) becomes the password input to stage ②-2."
+    },
+    {
+      "slot": "②-2",
+      "kind": "kdf",
+      "functions": [
+        "60128",
+        "60133",
+        "60134"
+      ],
+      "title": "Outer vault key derivation",
+      "title_ko": "Outer vault key derivation",
+      "subtitle": "PBKDF2-HMAC-SHA256(hashedPw, b64(salt), 10000, 32)",
+      "evidence": "The '0x'+hex hashed password from ② is imported as PBKDF2 key material (UTF-8 bytes) and deriveKey runs with salt=Base64-decoded record.salt, iterations=10000, hash=SHA-256, producing a 256-bit AES-GCM key; the salt source is the stored outer record and the output key feeds stage ③."
+    },
+    {
+      "slot": "③",
+      "kind": "decrypt",
+      "functions": [
+        "60128",
+        "60129",
+        "60130"
+      ],
+      "title": "Outer vault decryption (AES-GCM)",
+      "title_ko": "Outer vault decryption (AES-GCM)",
+      "subtitle": "AES-256-GCM(key, iv=b64(iv), data=b64(data))",
+      "evidence": "crypto.subtle.decrypt({name:'AES-GCM', iv:Base64-decoded record.iv}, key, Base64-decoded record.data); the GCM tag is verified as the WebCrypto default (explicit tag length unconfirmed), no separate HMAC; failure throws 'Incorrect password'."
+    },
+    {
+      "slot": "④",
+      "kind": "verify",
+      "functions": [
+        "60130",
+        "113920"
+      ],
+      "title": "Outer plaintext = index pointer",
+      "title_ko": "Outer plaintext = index pointer",
+      "subtitle": "UTF-8 + JSON.parse -> store index (vault pointer)",
+      "evidence": "The decrypted bytes are UTF-8 decoded and JSON.parsed into the vault store state (store.dispatch INIT). For this vault the plaintext is not a mnemonic but an index pointing to the inner keystore record 'c083f3d4-068d-411c-964c-7429f645d699' (vault indirection), so decryption continues at stage ⑤."
+    },
+    {
+      "slot": "⑤",
+      "kind": "storage",
+      "functions": [
+        "110887"
+      ],
+      "title": "Inner keystore load",
+      "title_ko": "Inner keystore load",
+      "subtitle": "record['c083...'].crypto {cipher,iv,ciphertext,kdf,kdfparams,mac}",
+      "evidence": "The pointer target record c083f3d4-068d-411c-964c-7429f645d699 is parsed as a Web3 keystore v3 / wallet-core StoredKey: crypto{cipher:'aes-128-ctr', cipherparams.iv (hex), ciphertext (hex), kdf:'scrypt', kdfparams{n,r,p,dklen,salt (hex)}, mac (hex)}; version must equal 3.",
+      "store": "chrome.storage key 'c083f3d4-068d-411c-964c-7429f645d699' = keystore-v3 JSON (crypto{...}, version 3)"
+    },
+    {
+      "slot": "⑥",
+      "kind": "kdf",
+      "functions": [
+        "110887",
+        "110879"
+      ],
+      "title": "Inner key derivation (scrypt)",
+      "title_ko": "Inner key derivation (scrypt)",
+      "subtitle": "scrypt(hashedPw, hex(salt), n, r, p, dklen); dk[0:16],dk[16:32]",
+      "evidence": "Derive the key via scrypt(password_bytes, salt=hex-decoded kdfparams.salt, n=kdfparams.n, r=kdfparams.r, p=kdfparams.p, dklen=kdfparams.dklen). The keystore password is Trust's hashed password (the '0x'+lowercase-hex result of PBKDF2-HMAC-SHA512(UTF-8 user password, HexCoding.decode(trust:pbkdf2.salt), 20000, 512)), taken as UTF-8 bytes (S=M9(b9(d))). The derived key splits into AES key = derivedKey[0:16] and MAC key = derivedKey[16:32]. (A pbkdf2 branch with c/dklen exists but this record uses scrypt.)"
+    },
+    {
+      "slot": "⑦",
+      "kind": "decrypt",
+      "functions": [
+        "110409",
+        "110887"
+      ],
+      "title": "Inner keystore decryption (AES-128-CTR)",
+      "title_ko": "Inner keystore decryption (AES-128-CTR)",
+      "subtitle": "keccak256(dk[16:32]‖ct)==mac; AES-128-CTR(dk[0:16],iv,ct)",
+      "evidence": "Verify keccak256(derivedKey[16:32] ‖ hex-decoded ciphertext) == crypto.mac, then AES-128-CTR decrypt with key=derivedKey[0:16], iv=hex-decoded cipherparams.iv over the hex-decoded ciphertext."
+    },
+    {
+      "slot": "⑧",
+      "kind": "verify",
+      "functions": [
+        "110887"
+      ],
+      "title": "Seed phrase plaintext",
+      "title_ko": "Seed phrase plaintext",
+      "subtitle": "UTF-8 -> BIP39 mnemonic",
+      "evidence": "The decrypted bytes are UTF-8 decoded to yield the BIP39 mnemonic (seed phrase); a 12-word mnemonic was confirmed from the installed vault."
+    }
+  ],
+  "llm_analysis": {
+    "summary": "Trust Wallet uses a two-layer vault: the outer 'trust:vault' is AES-256-GCM decrypted with a PBKDF2-HMAC-SHA256 key whose password is a PBKDF2-HMAC-SHA512 pre-hash of the user password; the resulting plaintext is an index pointing to an inner wallet-core keystore-v3 StoredKey, which is scrypt + AES-128-CTR (keccak256 MAC) decrypted with the same hashed password to recover the 12-word seed phrase.",
+    "why_selected": "Stage 1: func 113920 is the load() body whose direct calls uniquely cover all four outer-vault stages (read record, PBKDF2-HMAC-SHA512 password hash with on-disk salt, PBKDF2-HMAC-SHA256 AES-GCM key derivation, AES-GCM decrypt, parse into store), unlike 116179/116178 (passkey record), 60130 (decrypt only) or 113919 (omits the KDF/decrypt helpers). Stage 2: func 110409 (cC, orchestrated by 110887) is the keystore-v3/StoredKey decryptor whose aes-128-ctr cipher, scrypt KDF (n/r/p/dklen from kdfparams) and keccak256(dk[16:32]‖ciphertext)==mac check exactly match the inner record's crypto block.",
+    "reconstruction": "① Read 'trust:vault' -> {data, iv, salt} (Base64). ② Pre-hash: '0x'+hex(PBKDF2-HMAC-SHA512(UTF-8 password, decode(trust:pbkdf2.salt), 20000, 512)). ②-2 PBKDF2-HMAC-SHA256(hashedPw, b64(record.salt), 10000, 32)=AES-GCM key. ③ AES-256-GCM(key, b64(iv), b64(data)). ④ UTF-8+JSON.parse -> index pointing to inner record c083...; this is vault indirection, continue. ⑤ Load keystore-v3 record c083... crypto{...}. ⑥ scrypt(hashedPw bytes, hex(kdfparams.salt), n, r, p, dklen); dk[0:16]=AES key, dk[16:32]=MAC key. ⑦ keccak256(dk[16:32]‖ciphertext)==mac, then AES-128-CTR(dk[0:16], hex(iv), hex(ciphertext)). ⑧ UTF-8 -> BIP39 12-word mnemonic.",
+    "uncertainty": "Outer AES-GCM explicit tag length is unconfirmed (assumed WebCrypto default). zD's exact parameter order was not visible, so scrypt roles were taken from the standard keystore-v3 kdfparams field names (n,r,p); the inner keystore password being Trust's hashed password (rather than the raw user password) was inferred from Trust's architecture (setPassword/hashPassword consistency) and confirmed by the successful decryption.",
+    "algorithm_summary": [
+      "Pre-hash user password: '0x'+hex(PBKDF2-HMAC-SHA512(pw, decode(trust:pbkdf2.salt), 20000, 512))",
+      "Outer key: PBKDF2-HMAC-SHA256(hashedPw, b64(vault.salt), 10000, 32); AES-256-GCM decrypt vault.data -> index pointer",
+      "Inner key: scrypt(hashedPw, hex(kdfparams.salt), n, r, p, dklen) -> dk",
+      "Verify keccak256(dk[16:32]‖ciphertext)==mac",
+      "AES-128-CTR(dk[0:16], hex(iv), hex(ciphertext)) -> UTF-8 BIP39 mnemonic"
+    ],
+    "rejected_candidates": [
+      {
+        "function": "116179 / 116178",
+        "reason": "Decrypt the passkey password record (AB.STORAGE_KEY), not the seed vault."
+      },
+      {
+        "function": "60130",
+        "reason": "Covers only the AES-GCM decryption primitive, not the full load/KDF flow."
+      },
+      {
+        "function": "113919",
+        "reason": "load() variant that omits the KDF/decrypt helper coverage used for the full flow."
+      }
+    ]
+  },
+  "evidence_functions": [
+    "60128",
+    "60129",
+    "60130",
+    "60133",
+    "60134",
+    "110409",
+    "110879",
+    "110887",
+    "113765",
+    "113766",
+    "113864",
+    "113865",
+    "113872",
+    "113893",
+    "113920",
+    "113937",
+    "113938"
+  ],
+  "decryptor_path": "tests/fixtures/decryptors/trust__func110409.py",
+  "wallet_key": "trust",
+  "run_index": 1,
+  "ungrounded_declared_functions": [],
+  "grounding_methods": {
+    "60128": "package_verified",
+    "60129": "package_verified",
+    "60130": "package_verified",
+    "60133": "package_verified",
+    "60134": "package_verified",
+    "110409": "get_function_source",
+    "110879": "package_verified",
+    "110887": "get_function_source",
+    "113765": "package_verified",
+    "113766": "package_verified",
+    "113864": "package_verified",
+    "113865": "package_verified",
+    "113872": "package_verified",
+    "113893": "package_verified",
+    "113920": "package_verified",
+    "113937": "package_verified",
+    "113938": "package_verified"
+  },
+  "selection_record": {
+    "type": "response",
+    "id": "1e9fe603abaf",
+    "at_utc": "2026-12-07T11:58:38.826121+00:00",
+    "llm_json": "tests/fixtures/pkgs/trust_llm.json",
+    "func_id": "110409",
+    "source": "mcp.stage2_select",
+    "model": null,
+    "parsed": {
+      "select": "110409",
+      "kdf": "scrypt (n,r,p,dklen from kdfparams) over Trust hashed password (PBKDF2-HMAC-SHA512 20000/512 then 0x-hex)",
+      "cipher": "AES-128-CTR (keccak256 MAC verified)",
+      "stages": [
+        {
+          "slot": "⑤",
+          "round": 1,
+          "kind": "storage",
+          "text": "Inner record load: Read the pointer target record `c083f3d4-068d-411c-964c-7429f645d699`; parse `crypto{cipher:\"aes-128-ctr\", cipherparams.iv (hex), ciphertext (hex), kdf:\"scrypt\", kdfparams{n,r,p,dklen,salt (hex)}, mac (hex)}` as a Web3 keystore v3; version must be 3.",
+          "functions": [
+            "110887"
+          ],
+          "status": "ok"
+        },
+        {
+          "slot": "⑥",
+          "round": 1,
+          "kind": "kdf",
+          "text": "KDF: Derive key via scrypt(password_bytes, salt=hex-decoded kdfparams.salt, n=kdfparams.n, r=kdfparams.r, p=kdfparams.p, dklen=kdfparams.dklen); the keystore password is Trust's hashed password = HexCoding.encode(PBKDF2-HMAC-SHA512(UTF-8 user password, HexCoding.decode(trust:pbkdf2.salt), iterations=20000, 512)) i.e. the \"0x\"+lowercase-hex string, taken as UTF-8 bytes (S=M9(b9(d))); derivedKey splits into AES key = derivedKey[0:16] and MAC key = derivedKey[16:32].",
+          "functions": [
+            "110887",
+            "110879"
+          ],
+          "status": "ok"
+        },
+        {
+          "slot": "⑦",
+          "round": 1,
+          "kind": "decrypt",
+          "text": "Decryption: Verify keccak256(derivedKey[16:32] ‖ hex-decoded ciphertext) hex == crypto.mac, then AES-128-CTR decrypt with key=derivedKey[0:16], iv=hex-decoded cipherparams.iv over hex-decoded ciphertext.",
+          "functions": [
+            "110409",
+            "110887"
+          ],
+          "status": "ok"
+        },
+        {
+          "slot": "⑧",
+          "round": 1,
+          "kind": "verify",
+          "text": "Plaintext interpretation: UTF-8 decode the decrypted bytes to obtain the BIP39 mnemonic (seed phrase).",
+          "functions": [
+            "110887"
+          ],
+          "status": "ok"
+        }
+      ],
+      "stage_issues": []
+    },
+    "response": "Reason: Func 110409 is the keystore-v3/StoredKey decryptor (`cC`, orchestrated by 110887) whose cipher (aes-128-ctr) and KDF (scrypt with n/r/p/dklen from kdfparams) plus the keccak256(derivedKey[16:32]‖ciphertext)==mac check exactly match the inner record's crypto{cipher:\"aes-128-ctr\", kdf:\"scrypt\", kdfparams{n,r,p,dklen,salt}, mac}, whereas the stage-1 AES-GCM/PBKDF2 candidates (60130/113920/116179/116178/113919) decrypt the outer trust:vault, not this keystore.\n\nAnalysis:\n⑤Inner record load: Read the pointer target record `c083f3d4-068d-411c-964c-7429f645d699`; parse `crypto{cipher:\"aes-128-ctr\", cipherparams.iv (hex), ciphertext (hex), kdf:\"scrypt\", kdfparams{n,r,p,dklen,salt (hex)}, mac (hex)}` as a Web3 keystore v3; version must be 3. {func 110887}\n⑥KDF: Derive key via scrypt(password_bytes, salt=hex-decoded kdfparams.salt, n=kdfparams.n, r=kdfparams.r, p=kdfparams.p, dklen=kdfparams.dklen); the keystore password is Trust's hashed password = HexCoding.encode(PBKDF2-HMAC-SHA512(UTF-8 user password, HexCoding.decode(trust:pbkdf2.salt), iterations=20000, 512)) i.e. the \"0x\"+lowercase-hex string, taken as UTF-8 bytes (S=M9(b9(d))); derivedKey splits into AES key = derivedKey[0:16] and MAC key = derivedKey[16:32]. {func 110887, 110879}\n⑦Decryption: Verify keccak256(derivedKey[16:32] ‖ hex-decoded ciphertext) hex == crypto.mac, then AES-128-CTR decrypt with key=derivedKey[0:16], iv=hex-decoded cipherparams.iv over hex-decoded ciphertext. {func 110409, 110887}\n⑧Plaintext interpretation: UTF-8 decode the decrypted bytes to obtain the BIP39 mnemonic (seed phrase). {func 110887}\n\nselect=110409\nkdf=scrypt (n,r,p,dklen from kdfparams) over Trust hashed password (PBKDF2-HMAC-SHA512 20000/512 then 0x-hex)\ncipher=AES-128-CTR (keccak256 MAC verified)",
+    "prompt_sha256": "0aa14f6a64f1c19018744cb94e4cffc58ffd8ad015a0527b9ee54ac51553339a",
+    "prompt_path": "0aa14f6a64f1.txt",
+    "prompt_version": "v12-stage2-en"
+  },
+  "xai_provenance": {
+    "generated_by": "jelly_mcp.export_verified_flow",
+    "generated_at_utc": "2026-12-07T12:01:13.834471+00:00",
+    "fixture": false
+  },
+  "algorithm": [
+    "password   = user password",
+    "pw         = Prehash(password)",
+    "ciphertext1, salt1, iv1, kdf1, cipher1, c, n, r, p, dklen, mac1 = GetValuesFromVault(CIPHERTEXT1, SALT1, IV1, KDF1, CIPHER1, C, N, R, P, DKLEN, MAC1)",
+    "key1       = PBKDF2-HMAC-SHA256(pw, salt1, c, dklen)   if kdf1 = pbkdf2",
+    "key1       = scrypt(pw, salt1, n, r, p, dklen)   if kdf1 = scrypt",
+    "keccak256(key1[16:32] || ciphertext1) == mac1",
+    "plaintext1 = AES-256-GCM-Decrypt(ciphertext1, key1[0:16], iv1)   if cipher1 = aes-256-gcm",
+    "plaintext1 = AES-128-CTR-Decrypt(ciphertext1, key1[0:16], iv1)   if cipher1 = aes-128-ctr",
+    "ciphertext2, salt2, iv2, kdf2, cipher2, mac2 = GetValuesFromVault(CIPHERTEXT2, SALT2, IV2, KDF2, CIPHER2, MAC2)",
+    "key2       = PBKDF2-HMAC-SHA256(plaintext1, salt2, c, dklen)   if kdf2 = pbkdf2",
+    "key2       = scrypt(plaintext1, salt2, n, r, p, dklen)   if kdf2 = scrypt",
+    "keccak256(key2[16:32] || ciphertext2) == mac2",
+    "plaintext2 = AES-256-GCM-Decrypt(ciphertext2, key2[0:16], iv2)   if cipher2 = aes-256-gcm",
+    "plaintext2 = AES-128-CTR-Decrypt(ciphertext2, key2[0:16], iv2)   if cipher2 = aes-128-ctr"
+  ],
+  "algorithm_text": "password   = user password\npw         = Prehash(password)\nciphertext1, salt1, iv1, kdf1, cipher1, c, n, r, p, dklen, mac1 = GetValuesFromVault(CIPHERTEXT1, SALT1, IV1, KDF1, CIPHER1, C, N, R, P, DKLEN, MAC1)\nkey1       = PBKDF2-HMAC-SHA256(pw, salt1, c, dklen)   if kdf1 = pbkdf2\nkey1       = scrypt(pw, salt1, n, r, p, dklen)   if kdf1 = scrypt\nkeccak256(key1[16:32] || ciphertext1) == mac1\nplaintext1 = AES-256-GCM-Decrypt(ciphertext1, key1[0:16], iv1)   if cipher1 = aes-256-gcm\nplaintext1 = AES-128-CTR-Decrypt(ciphertext1, key1[0:16], iv1)   if cipher1 = aes-128-ctr\nciphertext2, salt2, iv2, kdf2, cipher2, mac2 = GetValuesFromVault(CIPHERTEXT2, SALT2, IV2, KDF2, CIPHER2, MAC2)\nkey2       = PBKDF2-HMAC-SHA256(plaintext1, salt2, c, dklen)   if kdf2 = pbkdf2\nkey2       = scrypt(plaintext1, salt2, n, r, p, dklen)   if kdf2 = scrypt\nkeccak256(key2[16:32] || ciphertext2) == mac2\nplaintext2 = AES-256-GCM-Decrypt(ciphertext2, key2[0:16], iv2)   if cipher2 = aes-256-gcm\nplaintext2 = AES-128-CTR-Decrypt(ciphertext2, key2[0:16], iv2)   if cipher2 = aes-128-ctr"
+}

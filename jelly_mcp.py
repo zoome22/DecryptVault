@@ -1,19 +1,8 @@
 #!/usr/bin/env python3
-"""
-jelly_mcp.py — Jelly 지갑 복호화 분석 파이프라인을 MCP 도구로 노출한다.
+"""Jelly 콜그래프 기반 지갑 vault 복호화 분석을 MCP 도구로 노출한다.
 
-도구는 증거와 판단 기준을 주고, 판정은 호스트 LLM 이 한다.
-  - 전처리·선택: 콜그래프 → 증거 패키지(jelly_subgraph_v2.py) → 선택 지시문 v12
-                (src/selection_protocol.py) — extract_subgraph 한 번
-  - 코드 작성  : 코드 작성 지시문 c3(src/code_protocol.py) — codify 반환값
-  - 재구성     : 흐름 재구성 지시문 r4(src/reconstruction_protocol.py) — codify 반환값
-  - 검증       : 등록된 복호화기로 설치 vault 복호화 — run_decrypt(설치 확인·범용 추출기 포함)
-  - 판정       : 호스트 LLM 이 함수를 고르고 분석한다. 그 뒤 단계는 새 증거 없이 그 분석만 쓴다.
-입력 경로(jelly·src_dir)는 extract_subgraph 에서 한 번만 받아 패키지(inputs)에 남기고, 뒤 도구는
-패키지 경로(llm_json)만 받는다.
-
-전제: Jelly 콜그래프 JSON 이 이미 있다.
-실행: pip install mcp && python jelly_mcp.py   (stdio 서버, 호스트가 자동 실행)
+도구는 증거와 지시문만 만들고 함수 선택·코드 작성은 호스트 LLM 이 한다.
+실행: python jelly_mcp.py (stdio)
 """
 from __future__ import annotations
 
@@ -22,39 +11,34 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 BASE = Path(__file__).resolve().parent
-for _p in (BASE, BASE / "src", BASE / "src" / "decryptors"):
-    if str(_p) not in sys.path:
-        sys.path.insert(0, str(_p))
+SRC = BASE / "src"
+sys.path.insert(0, str(SRC))  # 체크아웃에서 바로 실행하는 진입점
 
 from mcp.server.mcpserver import MCPServer  # noqa: E402
 
-import generated_runner as GR  # noqa: E402
-import pipeline_decrypt as PD  # noqa: E402
 import code_protocol as C1  # noqa: E402
+import pipeline_decrypt as PD  # noqa: E402
 import reconstruction_protocol as RP  # noqa: E402
 import selection_log as SL  # noqa: E402
 import selection_protocol as SP  # noqa: E402
 from algorithm import for_flow  # noqa: E402
-import codify_from_package as CF  # noqa: E402
-from jelly_subgraph_v2 import get_source, load_inputs  # noqa: E402
+from decryptors import codify_from_package as CF  # noqa: E402
+from decryptors import generated_runner as GR  # noqa: E402
+from subgraph import get_source, load_inputs  # noqa: E402
 from visualize import render_verified_graph as RV  # noqa: E402
 
 PYTHON = sys.executable
-SOURCE_LEDGER = BASE / "out" / "log" / "mcp_source_evidence.jsonl"    # get_function_source 열람 기록
+SOURCE_LEDGER = BASE / "out" / "log" / "mcp_source_evidence.jsonl"
 DEFAULT_PASSWORD_FILE = "secrets/pw.txt"
-# 선택 지시문 전문·LLM 선택 응답 원문: SL.PROMPT_DIR, SL.LEDGER (out/log/selection_responses.jsonl)
 
-# 언어 스위치: DV_LANG=en 이면 LLM 에게 보이는 지시(INSTRUCTIONS)·도구 설명(description)·
-# next_step·reason·tell_user·질문을 영어로 낸다. 기본은 한국어(과거 실행 재현). SP 가 한 번 읽는다.
+# DV_LANG=en 이면 LLM 에게 보이는 문구를 영어로 낸다. 기본은 한국어.
 EN = SP.EN
 
 
-def _L(ko: str, en: str) -> str:
-    """DV_LANG 에 따라 한/영 문구를 고른다(LLM·사용자에게 보이는 문구 전용)."""
-    return en if EN else ko
+_L = SP.L
 
 
 _INSTRUCTIONS_KO = """브라우저 확장 지갑의 vault 복호화 로직을 Jelly 호출 그래프에서 찾아 코드화하고 결과물로 내는 도구.
@@ -83,9 +67,8 @@ INSTRUCTIONS = _INSTRUCTIONS_EN if EN else _INSTRUCTIONS_KO
 
 mcp = MCPServer("jelly-wallet-analyzer", instructions=INSTRUCTIONS)
 
-# 도구 설명(description) 영어판. DV_LANG=en 이면 각 @mcp.tool(description=...) 로 넘긴다.
-# 미설정(한국어)이면 description=None → 프레임워크가 함수 docstring(한국어)으로 되돌린다
-# (mcp/server/mcpserver/tools/base.py: description or fn.__doc__). 한국어 docstring 은 그대로 둔다.
+# 한국어 모드에서는 description=None 이라 MCP 가 함수 docstring 을 도구 설명으로 쓴다.
+# 그래서 도구 함수의 docstring 은 LLM 에게 그대로 보인다.
 _EN_DESC = {
     "extract_subgraph": """
     From a Jelly call-graph JSON, build the crypto-related (KDF/decryption/vault) subgraph and evidence
@@ -100,7 +83,7 @@ _EN_DESC = {
         src_dir: The extension's source directory.
         max_neighbors: Max neighbors to expand per node.
         max_depth: BFS expansion depth.
-        out_prefix: Output file prefix. Creates "{prefix}.json/_llm.json/.html".
+        out_prefix: Output file prefix; empty means out/subgraph/<call-graph name>. Creates "{prefix}.json/_llm.json/.html".
         reuse: If True and "{prefix}_llm.json" already exists, do not rebuild it; just emit the instruction.
 
     Returns:
@@ -229,13 +212,10 @@ _EN_DESC = {
 
 
 def _desc(name: str):
-    """DV_LANG=en 이면 영어 description, 아니면 None(한국어 docstring 으로 폴백)."""
     return _EN_DESC[name] if EN else None
 
 
-# ── 공통 ──────────────────────────────────────────────────────────────────────
 def _resolve(path: str) -> Path:
-    """상대경로는 BASE 기준으로, 절대경로는 그대로."""
     p = Path(path)
     return p if p.is_absolute() else BASE / p
 
@@ -245,10 +225,9 @@ def _abs(path: str) -> str:
 
 
 def _run(cmd: list[str]) -> str:
-    """스크립트를 실행하고 stdout+stderr 를 돌려준다. 실패하면 RuntimeError.
-    자식의 표준출력을 UTF-8 로 고정해 한글 로그가 깨지지 않게 한다."""
     proc = subprocess.run(cmd, cwd=BASE, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+                          env={**os.environ, "PYTHONIOENCODING": "utf-8",
+                               "PYTHONPATH": os.pathsep.join(filter(None, [str(SRC), os.environ.get("PYTHONPATH")]))})
     out = (proc.stdout or "") + (proc.stderr or "")
     if proc.returncode != 0:
         raise RuntimeError(_L(f"명령 실패 (exit {proc.returncode}):\n{out[-4000:]}",
@@ -264,7 +243,6 @@ def _load_pkg(path: Path) -> dict[str, Any]:
 
 
 def _pkg_inputs(pkg: dict[str, Any]) -> tuple[str, str]:
-    """패키지에 기록된 입력(엔진이 절대경로로 남김)."""
     inputs = pkg.get("inputs") or {}
     if not inputs.get("jelly"):
         raise ValueError(_L("패키지에 입력 경로(inputs.jelly·src_dir)가 없습니다. extract_subgraph 로 다시 만드세요.",
@@ -276,8 +254,15 @@ def _slug(text: Any) -> str:
     return "".join(c for c in str(text).lower() if c.isalnum() or c in "-_")
 
 
+def _callgraph_name(jelly: str) -> str:
+    """jelly/<확장>/callgraph/<ctx>.callgraph.json → <확장>_<ctx>, 그 밖에는 <폴더>_<파일>."""
+    p = Path(jelly)
+    owner = p.parent.parent if p.parent.name == "callgraph" else p.parent
+    name = f"{owner.name}_{p.name.split('.')[0]}".strip("_")
+    return "".join(c if c.isalnum() or c in "-_." else "_" for c in name) or "subgraph"
+
+
 def _squash(text: str) -> str:
-    """공백을 모두 지운 문자열(소스 비교용)."""
     return "".join(text.split())
 
 
@@ -287,13 +272,11 @@ def _require(obj: dict, fields: set[str], message: str) -> None:
         raise ValueError(f"{message}: {missing}")
 
 
-# ── 코어(CLI run_pipeline 도 같은 함수를 부른다) ───────────────────────────────
 def build_package(jelly: str, src_dir: str, llm_json: str, graph_json: str, html: str,
                   max_neighbors: int = 5, max_depth: int = 4, no_html: bool = False) -> str:
-    """엔진(jelly_subgraph_v2.py)으로 서브그래프·증거 패키지를 만든다. 엔진 로그를 돌려준다."""
     _resolve(llm_json).parent.mkdir(parents=True, exist_ok=True)
     _resolve(graph_json).parent.mkdir(parents=True, exist_ok=True)
-    cmd = [PYTHON, str(BASE / "src" / "jelly_subgraph_v2.py"),
+    cmd = [PYTHON, "-m", "subgraph",
            "--jelly", jelly, "--src-dir", src_dir,
            "--max-neighbors", str(max_neighbors), "--max-depth", str(max_depth),
            "--output", html, "--json", graph_json, "--llm-json", llm_json]
@@ -301,20 +284,18 @@ def build_package(jelly: str, src_dir: str, llm_json: str, graph_json: str, html
 
 
 def selection_prompt(pkg_path: Path, pkg: dict[str, Any], source: str) -> dict[str, Any]:
-    """패키지 → 선택 지시문(v12). 지시문 전문은 원장(SL)에 남긴다."""
     prompt = SP.build_prompt_for(pkg)
     log = SL.record_prompt(str(pkg_path), prompt, SP.VERSION, source)
     return {"version": SP.VERSION, "selection_prompt": prompt, "prompt_sha256": log["prompt_sha256"]}
 
 
-# ── 도구 1: 증거 패키지 + 선택 지시문 ───────────────────────────────────────────
 @mcp.tool(description=_desc("extract_subgraph"))
 def extract_subgraph(
     jelly: str,
     src_dir: str = ".",
     max_neighbors: int = 5,
     max_depth: int = 4,
-    out_prefix: str = "subgraph",
+    out_prefix: str = "",
     reuse: bool = False,
 ) -> dict[str, Any]:
     """
@@ -329,12 +310,13 @@ def extract_subgraph(
         src_dir: 확장프로그램 소스 디렉터리.
         max_neighbors: 노드당 확장할 이웃 최대 수.
         max_depth: BFS 확장 깊이.
-        out_prefix: 출력 파일 접두사. "{prefix}.json/_llm.json/.html" 생성.
+        out_prefix: 출력 파일 접두사. 비우면 out/subgraph/<콜그래프 이름>. "{prefix}.json/_llm.json/.html" 생성.
         reuse: True 이고 "{prefix}_llm.json" 이 이미 있으면 다시 만들지 않고 지시문만 낸다.
 
     Returns:
         graph_meta(노드/엣지/시드 수), outputs(생성 파일 경로), selection_prompt, next_step.
     """
+    out_prefix = out_prefix or f"out/subgraph/{_callgraph_name(jelly)}"
     graph_json, llm_json, html = f"{out_prefix}.json", f"{out_prefix}_llm.json", f"{out_prefix}.html"
     pkg_path = _resolve(llm_json)
     if not (reuse and pkg_path.exists()):
@@ -350,7 +332,6 @@ def extract_subgraph(
                             "func_id=<select>, selection_response=<the full answer>).")}
 
 
-# ── 도구 2: 함수 소스 조회 ─────────────────────────────────────────────────────
 @mcp.tool(description=_desc("get_function_source"))
 def get_function_source(func_id: str, llm_json: str) -> dict[str, Any]:
     """
@@ -377,9 +358,8 @@ def get_function_source(func_id: str, llm_json: str) -> dict[str, Any]:
     return {"func_id": func_id, "location": loc_str, "file": file_name, "snippet": snippet[:6000]}
 
 
-# ── 도구 2-b: 2단계 선택 (vault indirection → 내부 레코드 복호화기 선택·분석) ────
 @mcp.tool(description=_desc("stage2_select"))
-def stage2_select(llm_json: str, referenced_records: Optional[list] = None,
+def stage2_select(llm_json: str, referenced_records: list | None = None,
                   selection_response: str = "", model: str = "") -> dict[str, Any]:
     """
     1단계 run_decrypt 결과가 vault indirection(평문이 포인터)일 때, 포인터가 가리킨 '내부 레코드'를
@@ -417,12 +397,12 @@ def stage2_select(llm_json: str, referenced_records: Optional[list] = None,
         return err
     sel_rec = SL.record_response(str(pkg_path), str(sel), selection_response,
                                  source="mcp.stage2_select", model=model, pkg=pkg,
-                                 version=SP.VERSION_STAGE2)  # stage-2 selection prompt
+                                 version=SP.VERSION_STAGE2)
     return {"status": "stage2_selected", "selected_func": str(sel),
             "stage_issues": sel_rec["parsed"].get("stage_issues") or [],
             "next_step": _L(
                 f"2단계 선택(func {sel})이 기록됐습니다. 이제 2단계(내부 레코드) 복호화기를 func {sel} 로 "
-                "따로 등록합니다 — 1단계 복호화기를 고치는 게 아니라 func {sel} 의 '첫 제출'입니다. record 에는 "
+                f"따로 등록합니다 — 1단계 복호화기를 고치는 게 아니라 func {sel} 의 '첫 제출'입니다. record 에는 "
                 "저장소 전체가 들어오므로, 그 ⑤~⑧ 분석대로 바깥 vault 를 열고(1단계와 같은 방식) 포인터가 가리킨 "
                 f"레코드를 찾아 안쪽 시드 vault 까지 복호화하는 완결된 `def decrypt(record, password)` 를 짜서 "
                 f"codify(llm_json, func_id={sel}, decryptor_code=<코드>) 로 등록하고, "
@@ -438,7 +418,6 @@ def stage2_select(llm_json: str, referenced_records: Optional[list] = None,
                 "and resubmit. The stage-2 selection/analysis text is included in the export artifact.")}
 
 
-# ── 도구 3: 코드화 (선택된 흐름 → 복호화기 코드) ────────────────────────────────
 _PASSWORD_GUIDE = _L(
     "사용자에게 '설치된 vault 로 복호화해 볼까요?'라고 묻는다. 비밀번호 후보는 채팅이 아니라 "
     f"{DEFAULT_PASSWORD_FILE}(한 줄에 하나, 'N. 비밀번호' 번호 양식이면 맞은 번호로 돌아온다)에 적어 두게 한다. "
@@ -484,7 +463,7 @@ def codify(llm_json: str, func_id: str, selection_response: str = "", decryptor_
     if selection_response.strip():
         sel_rec = SL.record_response(str(pkg_path), str(func_id), selection_response,
                                      source="mcp.codify", model=model, pkg=pkg,
-                                     version=SP.VERSION)  # stage-1 selection prompt
+                                     version=SP.VERSION)
     else:
         sel_rec = SL.latest_response(str(pkg_path), str(func_id))
     if sel_rec is None:
@@ -530,21 +509,23 @@ def codify(llm_json: str, func_id: str, selection_response: str = "", decryptor_
                             "decryption failure.")}
 
 
-# ── 도구 4: 설치 확인 + 실제 복호화 (사용자 동의 후) ──────────────────────────────
+_TELL_SUCCESS = _L(
+    "복호화 성공을 알리고 지문 해시·맞은 번호·평문 저장 경로(revealed_to)를 알려 주세요.",
+    "Report the decryption success and give the fingerprint hash, the matched number, and the "
+    "plaintext save path (revealed_to).")
+
+
 def _decrypt_next_step(res: dict) -> dict:
-    """복호화 뒤 할 일: 사용자에게 결과를 알린다(결과물은 다시 만들지 않는다)."""
+    if res.get("error"):
+        return {"tell_user": res["error"]}
     if res.get("success"):
-        # 종결(니모닉까지 복원)이면 성공 안내.
         if res.get("terminal"):
             mn = res.get("mnemonic") or {}
             extra = _L(f" BIP39 니모닉 {mn.get('words')}단어가 확인됐다고({mn.get('how')}) 함께 알리세요.",
                        f" Also tell them a BIP39 mnemonic of {mn.get('words')} words was confirmed "
                        f"({mn.get('how')}).") if mn else ""
-            return {"tell_user": _L(
-                "복호화 성공을 알리고 지문 해시·맞은 번호·평문 저장 경로(revealed_to)를 알려 주세요.",
-                "Report the decryption success and give the fingerprint hash, the matched number, and the "
-                "plaintext save path (revealed_to).") + extra}
-        # 평문이 다른 레코드를 가리키는 인덱스 → 포인터를 따라 한 단계 더 복호화(2단계 체인).
+            return {"tell_user": _TELL_SUCCESS + extra}
+        # 평문이 저장소의 다른 암호화 레코드를 가리키면 2단계 선택으로 넘어간다.
         if res.get("vault_indirection"):
             vi = res["vault_indirection"]
             keys = ", ".join(r.get("key", "") for r in vi.get("referenced_records", []))
@@ -571,7 +552,7 @@ def _decrypt_next_step(res: dict) -> dict:
                         "중간 인덱스까지 복호화됐고, 가리키는 실제 vault 레코드를 2단계로 새로 선택·분석해 한 단계 더 복호화하는 중이라고 알리세요.",
                         "Tell them an intermediate index was decrypted and that we are now selecting/analyzing "
                         "the referenced actual vault record anew (stage 2) and decrypting one more step.")}
-        # 니모닉도 포인터도 없음 → 사용자에게 값 확인 허락을 묻는다(평문은 LLM 에 자동 노출하지 않음).
+        # 평문을 LLM 에 자동으로 보이지 않도록 열람 전에 사용자 허락을 받는다.
         if res.get("needs_user_review"):
             q = res["needs_user_review"].get("question", _L(
                 "복호화된 값에서 니모닉을 찾지 못했습니다. 이 값을 열어봐도 될까요?",
@@ -582,10 +563,7 @@ def _decrypt_next_step(res: dict) -> dict:
                         "(사용자가 허락하면 revealed_to 경로의 값을 열어 어떤 데이터인지 알려 주세요.)",
                         f"Tell them decryption succeeded but no BIP39 mnemonic was found, and ask exactly: \"{q}\" "
                         "(if they allow it, open the value at the revealed_to path and tell them what kind of data it is.)")}
-        return {"tell_user": _L(
-            "복호화 성공을 알리고 지문 해시·맞은 번호·평문 저장 경로(revealed_to)를 알려 주세요.",
-            "Report the decryption success and give the fingerprint hash, the matched number, and the "
-            "plaintext save path (revealed_to).")}
+        return {"tell_user": _TELL_SUCCESS}
     if not res.get("installed"):
         return {"tell_user": _L("이 PC 에서 해당 확장의 vault 를 찾지 못했다고 알리세요.",
                                 "Tell them the extension's vault was not found on this PC.")}
@@ -599,7 +577,8 @@ def _decrypt_next_step(res: dict) -> dict:
               f"{DEFAULT_PASSWORD_FILE}(또는 다른 파일)에 적어 다시 돌릴지 물으세요.",
               f"Tell them all {tried} candidate passwords failed (include note), and ask whether to write other "
               f"candidates in {DEFAULT_PASSWORD_FILE} (or another file) and run again.")
-    left = (res.get("revision") or {}).get("fixes_left", 0)
+    revision = res.get("revision") or {}
+    left = revision.get("fixes_left", 0)
     if left > 0 and (res.get("failures") or res.get("failure")):
         return {"fix_decryptor": _L(
                     f"failures(예외 종류·생성 코드 줄·호출 체인)를 보고 원인이 복호화기 코드라고 판단되면 고쳐서 "
@@ -613,7 +592,7 @@ def _decrypt_next_step(res: dict) -> dict:
                     f"mismatch (all candidates fail at the same decryption/authentication line), do not fix it — "
                     f"tell the user."),
                 "tell_user": tell}
-    used_up = left == 0 and (res.get("revision") or {}).get("revision", 0) > 1
+    used_up = left == 0 and revision.get("revision", 0) > 1
     return {"tell_user": tell + (_L(" 복호화기 수정 한도도 모두 썼다고 알리세요.",
                                     " Also tell them the decryptor-fix limit is used up.") if used_up else "")}
 
@@ -624,7 +603,7 @@ def run_decrypt(
     llm_json: str,
     func_id: str,
     password: str = "",
-    passwords: Optional[list[str]] = None,
+    passwords: list[str] | None = None,
     password_file: str = DEFAULT_PASSWORD_FILE,
     reveal_file: str = "secrets/output.txt",
     ext_id: str = "",
@@ -685,7 +664,7 @@ def run_decrypt(
                                  "and safety checks. See issues, fix it, and pass it again.")}
         extractor_path = reg["path"]
         extra["extractor_path"] = extractor_path
-    n = CF.run_index(pkg_abs, func_id)   # n 차 실행이면 평문도 output.<지갑>_n.txt 로 분리
+    n = CF.run_index(pkg_abs, func_id)
     res = PD.run(wallet, password=password, passwords=passwords, password_file=password_file,
                  reveal_file=_abs(reveal_file) if reveal_file else "", print_plain=False,
                  decryptor_path=dpath, extractor_path=_abs(extractor_path) if extractor_path else "",
@@ -696,14 +675,8 @@ def run_decrypt(
     return res
 
 
-# ── 도구 5: 재구성 결과 → 최종 흐름 그래프 ────────────────────────────────────────
 def _ground_functions(result: dict, pkg: dict[str, Any]) -> tuple[set[str], set[str], set[str]]:
-    """근거 함수 확인. (원장 확인, 패키지 확인, 선언된 근거) 집합을 돌려준다.
-
-    - 원장: get_function_source 로 같은 jelly+src_dir 에서 열람한 함수.
-    - 패키지: 증거 패키지 main_nodes[].code 가 실제 로컬 소스(Jelly 위치)와 공백 정규화
-      기준으로 같은 함수. 지어낸 스니펫은 일치할 수 없다.
-    """
+    """(get_function_source 로 열람한 함수, 패키지 소스가 로컬 소스와 일치하는 함수, 선언된 근거)."""
     jelly_abs, src_abs = _abs(result["inputs"]["jelly"]), _abs(result["inputs"]["src_dir"])
     by_ledger = {str(r.get("func_id")) for r in SL.read_jsonl(SOURCE_LEDGER)
                  if r.get("jelly") == jelly_abs and r.get("src_dir") == src_abs}
@@ -726,11 +699,121 @@ def _ground_functions(result: dict, pkg: dict[str, Any]) -> tuple[set[str], set[
     return by_ledger, by_package, declared
 
 
+def _parse_result(result_json: str) -> dict:
+    """result_json 파싱 + 필수 필드 확인."""
+    try:
+        result = json.loads(result_json)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"result_json is not valid JSON: {e}") from e
+    _require(result, {"title", "context", "selected_function", "scheme", "inputs", "stages",
+                      "llm_analysis"}, "missing required fields")
+    _require(result["inputs"], {"llm_json"}, "missing inputs fields")
+    _require(result["llm_analysis"], {"summary", "why_selected", "reconstruction", "uncertainty"},
+             "llm_analysis missing fields")
+    for i, stage in enumerate(result["stages"]):
+        _require(stage, {"kind", "title", "subtitle"}, f"stages[{i}] missing fields")
+    return result
+
+
+def _attach_inputs(result: dict, pkg: dict[str, Any], pkg_path: Path, func: str) -> dict:
+    """패키지에 기록된 입력 경로를 채우고, 원장의 선택 응답 원문을 돌려준다(없으면 거부)."""
+    jelly_abs, src_abs = _pkg_inputs(pkg)
+    result["inputs"].setdefault("jelly", jelly_abs)
+    result["inputs"].setdefault("src_dir", src_abs)
+    sel_rec = SL.latest_response(str(pkg_path), func)
+    if sel_rec is None:
+        raise ValueError(_L(
+            "이 llm_json·selected_function 으로 기록된 선택 응답이 없어 export 를 거부합니다. 먼저 "
+            "codify(llm_json, func_id, selection_response=<선택 응답 원문 전체>) 를 부르세요.",
+            "no selection response recorded for this llm_json + selected_function. Call "
+            "codify(llm_json, func_id, selection_response=<full selection response>) first; "
+            "final export refused"))
+    return sel_rec
+
+
+def _assign_run_key(result: dict, pkg_abs: str, func: str, output_prefix: str) -> tuple[str, str]:
+    """wallet_key·run_index 를 정하고 (key, output_prefix) 를 돌려준다."""
+    key = _slug(result.get("wallet_key") or result["title"].split()[0])
+    if not key:
+        raise ValueError("wallet_key must contain an alphanumeric character")
+    # 재실행이면 이전 산출물을 덮어쓰지 않도록 모든 산출물 이름에 _n 을 붙인다.
+    n = CF.run_index(pkg_abs, func)
+    if n > 1:
+        key = f"{key}_{n}"
+        output_prefix = f"{output_prefix}_{n}"
+    result["wallet_key"] = key
+    result["run_index"] = n
+    return key, output_prefix
+
+
+def _apply_grounding(result: dict, pkg: dict[str, Any], func: str) -> None:
+    """선택 함수 근거 확인(없으면 거부) 후 근거 함수 목록·방법을 결과에 싣는다."""
+    by_ledger, by_package, declared = _ground_functions(result, pkg)
+    grounded = by_ledger | by_package
+    if func not in grounded:
+        raise ValueError(
+            "selected_function is not grounded: its package-embedded source did not "
+            "match the real local source (missing/truncated/mismatched). Call "
+            "get_function_source(func_id, llm_json) for it as the fallback, "
+            "then export again; final export refused")
+    result["evidence_functions"] = sorted(declared | grounded, key=SP.num_key)
+    result["ungrounded_declared_functions"] = sorted(declared - grounded, key=SP.num_key)
+    result["grounding_methods"] = {
+        fid: "get_function_source" if fid in by_ledger else "package_verified"
+        for fid in sorted(grounded, key=SP.num_key)
+    }
+    result.pop("grounded_functions", None)
+
+
+def _attach_algorithm(result: dict, pkg: dict[str, Any]) -> None:
+    try:
+        algo = for_flow(result, BASE, pkg=pkg)
+    except Exception as e:  # 알고리즘 식이 없어도 결과물은 낸다
+        algo, result["algorithm_error"] = [], str(e)
+    if algo:
+        result["algorithm"] = algo
+        result["algorithm_text"] = "\n".join(algo)
+
+
+def _render_outputs(result: dict, output_prefix: str, key: str,
+                    excluded: list[str]) -> tuple[Path, Path, str]:
+    """.verified.json 을 쓰고 렌더러로 html·png 를 만든다 → (json, html, 로그)."""
+    prefix = _resolve(output_prefix)
+    prefix.parent.mkdir(parents=True, exist_ok=True)
+    json_path = prefix.with_suffix(".verified.json")
+    json_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    out_dir = prefix.parent / f"{prefix.name}_html"
+    log = _run([PYTHON, "-m", "visualize.render_verified_graph",
+                "--input", str(json_path), "--out-dir", str(out_dir)]
+               + (["--exclude", ",".join(excluded)] if excluded else []))
+    html_path = out_dir / f"{key}_verified_function_graph.html"
+    return json_path, html_path, log
+
+
+def _export_response(result: dict, key: str, pkg_abs: str, func: str, json_path: Path,
+                     html_path: Path, log: str, excluded: list[str]) -> dict[str, Any]:
+    png_en = html_path.with_suffix(".png")
+    png_ko = html_path.with_name(html_path.stem + "_ko.png")
+    wallet = key if key in PD.WALLETS else _L("<지갑 이름 또는 라벨(+ ext_id)>", "<wallet name or label (+ ext_id)>")
+    return {"status": "ok", "wallet_key": key, "result_json": str(json_path),
+            "algorithm": result.get("algorithm", []),
+            "algorithm_gaps": RP.algorithm_gaps(result.get("algorithm", [])),
+            "html": str(html_path),
+            "png_ko": str(png_ko) if png_ko.exists() and not {"png", "png_ko"} & set(excluded) else None,
+            "png_en": str(png_en) if png_en.exists() and not {"png", "png_en"} & set(excluded) else None,
+            "excluded": excluded,
+            "log_tail": log[-1000:],
+            "next_step": {"tell_user": _L("html 경로를 알리세요(분석 끝).",
+                                          "Give the html path (analysis complete)."), "ask_user": _PASSWORD_GUIDE,
+                          "tool": "run_decrypt",
+                          "args": {"wallet": wallet, "llm_json": pkg_abs, "func_id": func}}}
+
+
 @mcp.tool(description=_desc("export_verified_flow"))
 def export_verified_flow(
     result_json: str,
     output_prefix: str = "out/llm_output/decrypt_flow/verified_result",
-    exclude: Optional[list[str]] = None,
+    exclude: list[str] | None = None,
 ) -> dict[str, Any]:
     """LLM 이 재구성한 최종 복호화 흐름을 JSON 과 인터랙티브 HTML·PNG(영/한)로 저장한다(최종 결과물).
 
@@ -767,94 +850,23 @@ def export_verified_flow(
       뺀 부분은 html 에 싣지 않는다. JSON(.verified.json)은 그대로 다 남는다.
     """
     excluded = RV.parse_exclude(exclude or [])
-    try:
-        result = json.loads(result_json)
-    except json.JSONDecodeError as e:
-        raise ValueError(f"result_json is not valid JSON: {e}") from e
-    _require(result, {"title", "context", "selected_function", "scheme", "inputs", "stages",
-                      "llm_analysis"}, "missing required fields")
-    _require(result["inputs"], {"llm_json"}, "missing inputs fields")
-    _require(result["llm_analysis"], {"summary", "why_selected", "reconstruction", "uncertainty"},
-             "llm_analysis missing fields")
-    for i, stage in enumerate(result["stages"]):
-        _require(stage, {"kind", "title", "subtitle"}, f"stages[{i}] missing fields")
+    result = _parse_result(result_json)
     pkg_path = _resolve(result["inputs"]["llm_json"])
     pkg_abs = str(pkg_path.resolve())
     func = str(result["selected_function"])
     pkg = _load_pkg(pkg_path)
-    jelly_abs, src_abs = _pkg_inputs(pkg)
-    result["inputs"].setdefault("jelly", jelly_abs)
-    result["inputs"].setdefault("src_dir", src_abs)
-    sel_rec = SL.latest_response(str(pkg_path), func)
-    if sel_rec is None:
-        raise ValueError(
-            "no selection response recorded for this llm_json + selected_function. Call "
-            "codify(llm_json, func_id, selection_response=<선택 응답 원문 전체>) first; "
-            "final export refused")
+    sel_rec = _attach_inputs(result, pkg, pkg_path, func)
     result["decryptor_path"] = CF.generated_path_for(pkg_abs, func)
-    key = _slug(result.get("wallet_key") or result["title"].split()[0])
-    if not key:
-        raise ValueError("wallet_key must contain an alphanumeric character")
-    # n 차 실행(복호화기 리비전)이면 모든 산출물에 _n 을 붙여 (n-1)차 산출물을 덮어쓰지 않는다:
-    # verified.json·html 디렉터리·그래프 파일 이름(wallet_key)·출력 접두사 모두 같은 n 을 쓴다.
-    n = CF.run_index(pkg_abs, func)
-    if n > 1:
-        key = f"{key}_{n}"
-        output_prefix = f"{output_prefix}_{n}"
-    result["wallet_key"] = key
-    result["run_index"] = n
+    key, output_prefix = _assign_run_key(result, pkg_abs, func, output_prefix)
 
-    by_ledger, by_package, declared = _ground_functions(result, pkg)
-    grounded = by_ledger | by_package
-    if func not in grounded:
-        raise ValueError(
-            "selected_function is not grounded: its package-embedded source did not "
-            "match the real local source (missing/truncated/mismatched). Call "
-            "get_function_source(func_id, llm_json) for it as the fallback, "
-            "then export again; final export refused")
-    result["evidence_functions"] = sorted(declared | grounded, key=SP.num_key)
-    result["ungrounded_declared_functions"] = sorted(declared - grounded, key=SP.num_key)
-    result["grounding_methods"] = {
-        fid: "get_function_source" if fid in by_ledger else "package_verified"
-        for fid in sorted(grounded, key=SP.num_key)
-    }
-    result.pop("grounded_functions", None)
+    _apply_grounding(result, pkg, func)
     result["selection_record"] = sel_rec
     result["xai_provenance"] = {"generated_by": "jelly_mcp.export_verified_flow",
                                 "generated_at_utc": SL.now(), "fixture": False}
+    _attach_algorithm(result, pkg)
 
-    try:  # 알고리즘 생성 실패가 산출을 막지 않게 한다.
-        algo = for_flow(result, BASE, pkg=pkg)
-    except Exception as e:  # noqa: BLE001
-        algo, result["algorithm_error"] = [], str(e)
-    if algo:
-        result["algorithm"] = algo
-        result["algorithm_text"] = "\n".join(algo)
-
-    prefix = _resolve(output_prefix)
-    prefix.parent.mkdir(parents=True, exist_ok=True)
-    json_path = prefix.with_suffix(".verified.json")
-    json_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-    out_dir = prefix.parent / f"{prefix.name}_html"
-    log = _run([PYTHON, str(BASE / "src" / "visualize" / "render_verified_graph.py"),
-                "--input", str(json_path), "--out-dir", str(out_dir)]
-               + (["--exclude", ",".join(excluded)] if excluded else []))
-    html_path = out_dir / f"{key}_verified_function_graph.html"
-    png_en = html_path.with_suffix(".png")                      # 렌더러 규칙: 영문 <stem>.png
-    png_ko = html_path.with_name(html_path.stem + "_ko.png")    #             한글 <stem>_ko.png
-    wallet = key if key in PD.WALLETS else _L("<지갑 이름 또는 라벨(+ ext_id)>", "<wallet name or label (+ ext_id)>")
-    return {"status": "ok", "wallet_key": key, "result_json": str(json_path),
-            "algorithm": result.get("algorithm", []),
-            "algorithm_gaps": RP.algorithm_gaps(result.get("algorithm", [])),
-            "html": str(html_path),
-            "png_ko": str(png_ko) if png_ko.exists() and not {"png", "png_ko"} & set(excluded) else None,
-            "png_en": str(png_en) if png_en.exists() and not {"png", "png_en"} & set(excluded) else None,
-            "excluded": excluded,
-            "log_tail": log[-1000:],
-            "next_step": {"tell_user": _L("html 경로를 알리세요(분석 끝).",
-                                          "Give the html path (analysis complete)."), "ask_user": _PASSWORD_GUIDE,
-                          "tool": "run_decrypt",
-                          "args": {"wallet": wallet, "llm_json": pkg_abs, "func_id": func}}}
+    json_path, html_path, log = _render_outputs(result, output_prefix, key, excluded)
+    return _export_response(result, key, pkg_abs, func, json_path, html_path, log, excluded)
 
 
 if __name__ == "__main__":

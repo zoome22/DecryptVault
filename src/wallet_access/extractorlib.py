@@ -1,21 +1,8 @@
 #!/usr/bin/env python3
-"""
-extractorlib.py — vault 추출기의 "토대"(primitive 라이브러리)
-=============================================================
-범용 저장소 리더의 설계 전제: **지갑마다 추출 regex 를 손으로 쓰지 않는다.** 연구자는
-LevelDB 레코드를 다루는 표준 헬퍼만 한곳에 모아 두고(= 이 파일, '토대'), 해석
-레이어(LLM)가 그 헬퍼 + re 로 조립해 `extract(records, ext_id)` 한 함수로 추출 코드를
-직접 짠다. LLM 은 이미 확장 소스를 읽어 vault 가 어느 storage key 의 어떤 JSON 모양으로
-저장되는지 아므로, 그 지식을 추출기로 내보내면 저장소 리더가 특정 지갑에 묶이지 않는다.
+"""생성 추출기 extract(records, ext_id) 가 쓰는 LevelDB 레코드 헬퍼.
 
-입력 계약:
-  records = [(key_bytes, value_bytes), ...]   # 범용 LevelDB 리더(leveldb_reader)가 준 그대로
-  ext_id  = 확장 ID 문자열(참고용; 추출에 꼭 쓸 필요는 없음)
-출력:
-  정규화된 vault 레코드(dict/bytes/list). 복호화기(decrypt)가 받는 그 입력.
-
-이 라이브러리 + `re` 가 LLM 추출기가 쓸 수 있는 전부다(generated_runner 의 allowlist).
-지갑 하드코딩 0 — 전부 LevelDB/JSON/인코딩 일반 연산이다.
+records 는 leveldb_reader 가 준 [(key_bytes, value_bytes), ...] 그대로다. generated_runner 의
+allowlist 가 이 모듈과 re 등 몇 개뿐이라, 여기에는 지갑과 무관한 일반 연산만 둔다.
 """
 from __future__ import annotations
 
@@ -30,20 +17,12 @@ def _as_text(b) -> str:
 
 
 def records_blob(records: Iterable) -> str:
-    """모든 레코드의 key·value 를 \\x00 로 이어붙인 하나의 latin-1 텍스트.
-    압축 해제까지 끝난 상태라 regex 추출이 안정적(기존 _blob 과 동일 규약)."""
-    parts = []
-    for k, v in records:
-        if k:
-            parts.append(_as_text(k))
-        if v:
-            parts.append(_as_text(v))
-    return "\x00".join(parts)
+    """모든 레코드의 key·value 를 \\x00 로 이어붙인 latin-1 텍스트(regex 추출용)."""
+    return "\x00".join(_as_text(x) for k, v in records for x in (k, v) if x)
 
 
 def iter_records(records: Iterable) -> Iterator[tuple[str, str]]:
-    """(key_str, value_str) 를 latin-1 로 디코드해 하나씩. 키명으로 레코드를 가를 때 쓴다
-    (예: 'encryption.encryptionKey' 레코드 vs 'vault.seed.*' 레코드)."""
+    """(key, value) 를 latin-1 문자열로 하나씩. 삭제 레코드(value None)는 건너뛴다."""
     for k, v in records:
         if v is None:
             continue

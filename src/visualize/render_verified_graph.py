@@ -1,51 +1,42 @@
 #!/usr/bin/env python3
-"""검증된 복호화 결과를 인터랙티브 함수 그래프로 렌더링한다.
-
-세 가지를 한눈에 보여준다.
-  1) 이 지갑의 복호화 알고리즘이 무엇인가  (scheme + 단계 요약 + 저장소 접근)
-  2) LLM이 왜 그렇게 해석했는가           (llm_analysis)
-  3) 실제 코드는 무엇인가 (XAI)            (선택/증거 함수의 원본 소스 재추출)
-
-좌→우 구조도 그래프 + 옆 탭(요약 / LLM 추론 / 코드). 고정 UI 라벨은 한/영 토글(?lang=ko),
-내용(값·파라미터·알고리즘)은 불변. PNG(논문용)는 같은 페이지를 ?paper=1[&lang=ko] 로 캡처한다.
+"""검증된 복호화 흐름을 단계 그래프 + 탭(요약·알고리즘 / LLM 추론 / 코드) HTML 로 렌더링한다.
+PNG 는 같은 페이지를 ?paper=1[&lang=ko] 로 캡처한다.
 """
 from __future__ import annotations
-import argparse, functools, html, json, re, shutil, subprocess, sys
+
+import argparse
+import functools
+import html
+import json
+import re
+import shutil
+import subprocess
 from pathlib import Path
 
-BASE = Path(__file__).resolve().parents[2]  # 프로젝트 루트
-for _p in (BASE, BASE / "src"):             # src/ = jelly_subgraph_v2·algorithm 위치
-    if str(_p) not in sys.path:
-        sys.path.insert(0, str(_p))
-# 단계 라벨·색·모양의 단일 출처 = 서브그래프(out/subgraph/demo.html) 범례 vocabulary 그대로.
-# 범례 5종: storage(파랑 다이아) · intermediate(회색 사각) · key_derivation(주황 육각)
-#          · decrypt(빨강 원) · plaintext(보라 삼각).
+from algorithm import for_flow as _algo_for_flow
+from subgraph import get_source, load_inputs
+
+BASE = Path(__file__).resolve().parents[2]
+
+# 색·모양은 서브그래프 범례와 같은 어휘를 쓴다.
 ROLE_COLORS = {"storage": "#2980b9", "intermediate": "#3d4260", "key_derivation": "#e67e22",
                "decrypt": "#e74c3c", "plaintext": "#8e44ad"}
 ROLE_SHAPES = {"storage": "diamond", "intermediate": "square", "key_derivation": "hexagon",
                "decrypt": "circle", "plaintext": "triangle"}
 
 
+_KIND_ROLE = {"storage": "storage", "kdf": "key_derivation", "decrypt": "decrypt"}
+
+
 def subrole(kind: str, is_last: bool) -> str:
-    """파이프라인 단계 kind → 서브그래프 역할명(영문). 서브그래프에 역할이 없는 kind
-    (orchestrate·codify·중간 verify)는 서브그래프 자신의 디폴트 intermediate 로 떨어진다
-    (nodeColor() 가 역할 없을 때 #3d4260 로 떨어지는 것과 동일 — 임의 고정값이 아님).
-    verify 는 마지막 단계일 때만 plaintext(복원 종점), 중간이면 intermediate(MAC 검증 등)."""
-    if kind == "storage":
-        return "storage"
-    if kind == "kdf":
-        return "key_derivation"
-    if kind == "decrypt":
-        return "decrypt"
+    """단계 kind → 서브그래프 역할명. verify 는 마지막 단계일 때만 plaintext."""
     if kind == "verify":
         return "plaintext" if is_last else "intermediate"
-    return "intermediate"  # orchestrate · codify · 그 외
+    return _KIND_ROLE.get(kind, "intermediate")
 
 
-# 고정 UI 문자열의 한/영 쌍. 내용(값·파라미터·키·알고리즘)이 아니라 화면 라벨만 토글한다.
-# 역할 표시 라벨: 색/모양 키는 서브그래프 vocabulary(storage/intermediate/…)를 쓰되, intermediate 는
-# 메타데이터 파싱 단계라 'parse/파싱'으로 보여준다(나머지는 키 그대로).
-ROLE_EN = {"intermediate": "parse"}
+# 화면 라벨만 한/영 토글한다. intermediate 는 메타데이터 파싱 단계라 'parse' 로 보인다.
+ROLE_EN = {"intermediate": "parse", "key_derivation": "key derivation"}
 ROLE_KO = {"storage": "저장소", "intermediate": "파싱", "verify": "검증", "key_derivation": "키 유도",
            "decrypt": "복호화", "plaintext": "평문"}
 I18N = {
@@ -89,7 +80,7 @@ I18N = {
     "selectPrompt": {"en": "Select a function node", "ko": "함수 노드를 선택하세요"},
 }
 
-# 결과물에서 뺄 수 있는 부분(기본은 모두 생성). 뺀 부분은 화면에서 숨기는 게 아니라 html 에 싣지 않는다.
+# 뺀 부분은 화면에서 숨기는 게 아니라 html 에 아예 싣지 않는다.
 EXCLUDABLE = {
     "algorithm": "요약·알고리즘 탭(수식형 알고리즘·단계·저장소 줄)과 PNG 의 알고리즘",
     "reasoning": "LLM 추론 탭(선택 응답 원문 포함)",
@@ -103,7 +94,7 @@ EXCLUDABLE = {
 
 
 def parse_exclude(value) -> list[str]:
-    """'a,b' 문자열이나 목록을 검증된 제외 목록으로 바꾼다. 모르는 이름은 거부한다."""
+    """'a,b' 문자열이나 목록 → 검증된 제외 목록. 모르는 이름은 ValueError."""
     items = value.split(",") if isinstance(value, str) else list(value or [])
     out = [str(x).strip() for x in items if str(x).strip()]
     bad = [x for x in out if x not in EXCLUDABLE]
@@ -114,8 +105,7 @@ def parse_exclude(value) -> list[str]:
 
 @functools.lru_cache(maxsize=None)
 def beautify(code):
-    """jsbeautifier가 있으면 예쁘게, 없으면 원본 소스를 그대로 반환(선택적 의존). 그래프·근거 소스가
-    같은 함수를 함께 보이므로 결과를 캐시한다."""
+    """jsbeautifier(선택 의존)가 있으면 정리하고, 없으면 원본을 돌려준다."""
     try:
         import jsbeautifier
     except Exception:
@@ -131,7 +121,7 @@ def beautify(code):
 
 
 def source_facts(code):
-    """소스에서 지갑에 특화되지 않은 데이터플로 근거(인자·저장소 호출·키/필드)를 추출한다."""
+    """소스에서 인자·저장소 호출·키/필드 같은 데이터플로 근거를 뽑는다."""
     code = code or ""
     relevant = re.compile(r"storage|vault|encrypt|decrypt|cipher|secret|seed|mnemonic|"
                           r"password|salt|nonce|iv|kdf|key|data", re.I)
@@ -146,12 +136,11 @@ def source_facts(code):
     sig = re.search(r"(?:async\s+)?function[^\(]*\(([^)]*)\)", code)
     if sig:
         for value in sig.group(1).split(','):
-            if value.strip():
-                add("parameter", value)
+            add("parameter", value)
     for m in re.finditer(r"(?:storage|localStorage|sessionStorage|chrome\.storage|browser\.storage)"
                          r"[\w.]*\s*\.\s*(?:get|getItem|set|setItem)\s*\(([^\n;]{1,240})", code, re.I):
         add("storage call", m.group(0))
-    for quote, value in re.findall(r"(['\"])(.*?)\1", code):
+    for _quote, value in re.findall(r"(['\"])(.*?)\1", code):
         if relevant.search(value) and len(value) <= 120 and (not re.search(r"\s", value) or value.startswith(".")):
             add("literal/key", value)
     for value in re.findall(r"\.([A-Za-z_$][\w$]{1,80})", code):
@@ -164,8 +153,6 @@ _LOADED: dict = {}
 
 
 def _flow_inputs(flow):
-    """흐름의 입력(Jelly JSON·소스)을 한 번만 읽는다(그래프·근거 소스가 함께 쓴다)."""
-    from jelly_subgraph_v2 import load_inputs
     inputs = flow.get("inputs", {})
     key = (str(BASE / inputs["jelly"]), str(BASE / inputs["src_dir"]))
     if key not in _LOADED:
@@ -173,11 +160,40 @@ def _flow_inputs(flow):
     return _LOADED[key]
 
 
+def _entry_text(entry):
+    return entry.get("text", "") if isinstance(entry, dict) else entry
+
+
+def _function_end(text, brace):
+    """text[brace] 의 '{' 와 짝이 맞는 '}' 다음 위치. 문자열 안의 중괄호는 건너뛴다."""
+    depth = 0
+    quote = None
+    esc = False
+    for pos in range(brace, len(text)):
+        ch = text[pos]
+        if quote:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in "'\"`":
+            quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return pos + 1
+    return None
+
+
 def original_sources(flow, function_ids, symbols):
     """컴팩트 LLM 패키지가 아니라 원본 Jelly 위치에서 소스를 복원한다."""
-    from jelly_subgraph_v2 import get_source
     data, sources = _flow_inputs(flow)
-    source_texts = [x.get("text", "") if isinstance(x, dict) else x for x in sources.values()]
+    source_texts = [_entry_text(x) for x in sources.values()]
     out = {}
 
     def resolved_constants(code):
@@ -199,41 +215,20 @@ def original_sources(flow, function_ids, symbols):
             pretty = beautify(get_source(loc, sources))
             out[str(fid)] = {"code": pretty, "file": loc, "role": "소스 근거 함수",
                              "resolved_facts": resolved_constants(pretty)}
-    # Jelly 함수 id가 없는 심볼(예: Phantom $m4_M1)도 소스 근거다. 균형 잡힌 본문을 추출한다.
+    # Jelly 함수 id 가 없는 심볼(예: $m4_M1)은 중괄호 균형으로 본문을 잘라낸다.
+    files = data.get("files", [])
     for symbol in symbols:
         for idx, source_entry in sources.items():
-            text = source_entry.get("text", "") if isinstance(source_entry, dict) else source_entry
+            text = _entry_text(source_entry)
             start = text.find(f"function {symbol}")
             if start < 0:
                 continue
             brace = text.find("{", start)
             if brace < 0:
                 continue
-            depth = 0
-            quote = None
-            esc = False
-            end = None
-            for pos in range(brace, len(text)):
-                ch = text[pos]
-                if quote:
-                    if esc:
-                        esc = False
-                    elif ch == "\\":
-                        esc = True
-                    elif ch == quote:
-                        quote = None
-                    continue
-                if ch in "'\"`":
-                    quote = ch
-                elif ch == "{":
-                    depth += 1
-                elif ch == "}":
-                    depth -= 1
-                    if depth == 0:
-                        end = pos + 1
-                        break
+            end = _function_end(text, brace)
             code = text[start:end] if end else text[start:start + 12000]
-            file_name = data.get("files", [])[idx] if idx < len(data.get("files", [])) else f"file[{idx}]"
+            file_name = files[idx] if idx < len(files) else f"file[{idx}]"
             pretty = beautify(code)
             out[symbol] = {"code": pretty, "file": file_name, "role": "소스 근거 심볼",
                            "resolved_facts": resolved_constants(pretty)}
@@ -242,11 +237,7 @@ def original_sources(flow, function_ids, symbols):
 
 
 def resolve_decryptor(flow):
-    """codify 가 연결한 복호화기 소스 파일을 찾는다.
-
-    codify 는 'src/decryptors/x.py :: fn(args)' 형식, 옛 fixture 는 'decryptors/x.py',
-    생성 복호화기는 decryptor_path(절대/상대)로 준다. 어느 형식이든 받는다.
-    """
+    """복호화기 소스 파일. decryptor_path 또는 'path :: fn(args)' 형식의 decryptor 를 받는다."""
     cands = [flow.get("decryptor_path") or "", str(flow.get("decryptor") or "").split("::", 1)[0]]
     for raw in cands:
         raw = raw.strip()
@@ -260,13 +251,7 @@ def resolve_decryptor(flow):
 
 
 def storage_access(flow, inventory):
-    """저장소 백엔드 → 키/레코드 → 읽은 필드를 한 줄 근거로 만든다.
-
-    분석 데이터가 구체 위치('store': 'localStorage → keyringState' 등)를 담고 있으면
-    그걸 권위값으로 쓰고(지갑 무관 — 어떤 flow 든 store 가 있으면 그대로 표시), 없으면
-    단계 텍스트/소스 스캔으로 백엔드·키를 추정한다. 알아내지 못한 부분은 빈 값으로 두고
-    채움 문구를 만들지 않는다(그림에 추측·자리표시 문장이 들어가지 않도록).
-    """
+    """저장소 백엔드·키·읽은 필드. 단계에 store 가 있으면 그 값을 쓰고, 없으면 아는 부분만 조립한다."""
     stage = next((s for s in flow.get("stages", []) if s.get("kind") == "storage"), {})
     text = f"{stage.get('title', '')} {stage.get('subtitle', '')}".lower()
     if "indexeddb" in text:
@@ -286,14 +271,12 @@ def storage_access(flow, inventory):
         symbols = re.findall(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+", key)
         preferred = [x for x in symbols if "key" in x.lower()]
         key = preferred[-1] if preferred else ""
-    # 구체 위치가 데이터에 있으면 그것이 '어디서'의 권위값. 없으면 아는 부분(backend·키)만 조립.
     store = (stage.get("store") or "").strip() or " · ".join(x for x in (backend, key) if x)
     fields = stage.get("subtitle", "") or ""
     return {"backend": backend, "store": store, "fields": fields}
 
 
 def algorithm_steps(flow):
-    """stages 에서 {role, detail} 단계 목록을 만든다(role 라벨은 뷰어가 한/영 토글)."""
     supplied = flow.get("llm_analysis", {}).get("algorithm_summary")
     if isinstance(supplied, list) and supplied:
         return [{"role": "", "detail": str(x)} for x in supplied]
@@ -308,64 +291,51 @@ def graph_data(flow):
     symbols = [str(x) for s in flow["stages"] for x in s.get("symbols", [])]
     src = original_sources(flow, wanted, symbols)
     nodes = []
-    groups = []
-    # 분석의 단계는 모두 보인다. 한 함수가 이웃한 두 단계(예: 복호화와 평문 해석)를 함께 하면 두 열에
-    # 같은 함수가 나오지만, 역할이 다른 단계이므로 합치지 않는다.
     stages = [s for s in flow["stages"] if s.get("kind") != "codify"]
-    si = 0
-    for s in stages:
-        # 흐름은 단계가 반복될 수 있다(다단계 vault: 비밀번호→기기키→seed 처럼 kdf·decrypt 가 라운드마다
-        # 되풀이). 그래서 같은 프리미티브 함수(scrypt·secretbox.open)가 서로 다른 라운드의 두 단계 열에
-        # 나올 수 있고, 그것은 중복이 아니라 반복이다 — 함수 id 로 전역 중복 제거를 하지 않는다.
-        # 다만 '한 단계' 안의 여러 함수는 그 단계의 제목·세부를 공유해 똑같은 카드가 여러 장 생기므로
-        # (한 라운드를 이루는 중첩 호출 사슬), 한 단계의 함수 앵커는 카드 하나로 합치고 id 를 함께 적는다.
+    for si, s in enumerate(stages):
+        # 다단계 vault 는 같은 함수가 여러 라운드 열에 나오므로 함수 id 로 전역 중복 제거를 하지 않는다.
+        # 한 단계는 카드 하나: 함수들 → 첫 심볼 → 런타임 증거 순으로 앵커를 잡는다.
         syms = [str(x) for x in s.get("symbols", [])]
         fns = [str(x) for x in s.get("functions", [])]
-        anchors = ([("symbol", x) for x in syms[:1]] if not fns else []) \
-                  or ([("function", fns)] if fns else [("runtime", s.get("title", ""))])
-        group = []
-        for ai, (typ, a) in enumerate(anchors):
-            ids = a if typ == "function" else [a]
-            primary = ids[0]
-            n = src.get(primary, {})
-            nid = f"s{si}n{ai}"
-            group.append(nid)
-            if typ == "function":
-                # 합친 함수들의 소스를 머리글과 함께 이어 붙여, 카드를 눌러 모두 보게 한다.
-                parts = []
-                for fid in ids:
-                    info = src.get(fid, {})
-                    body = info.get("code") or "(소스 없음)"
-                    parts.append(f"// ── func {fid}"
-                                 + (f" · {info.get('file')}" if info.get("file") else "") + " ──\n" + body)
-                code = "\n\n".join(parts)
-                label = "func " + " · ".join(ids)
-            else:
-                code = n.get("code") or (f"런타임/실행 증거 (JavaScript 함수 아님)\n\n단계: {s.get('title', '')}\n"
-                                         f"값: {s.get('subtitle', '')}\n증거: {s.get('evidence', '')}")
-                label = a if typ == "symbol" else ""
-            facts = (n.get("resolved_facts", []) + source_facts(code)) if typ != "runtime" else []
-            nodes.append({
-                "id": nid, "stage": si, "kind": s.get("kind", "orchestrate"),
-                "kindLabel": s.get("kind_label"),
-                "label": label,
-                "title": s.get("title", ""), "title_ko": s.get("title_ko") or s.get("title", ""),
-                "subtitle": s.get("subtitle", ""),
-                "evidence": s.get("evidence", ""), "facts": facts, "code": code,
-                "file": n.get("file", ""), "anchorType": typ, "anchor": primary,
-                "anchors": ids if typ == "function" else [a],
-                "role": n.get("role") or s.get("kind", ""),
-            })
-        groups.append(group)
-        si += 1
-    # 단계 수가 확정된 뒤 각 노드에 서브그래프 역할명을 붙인다(마지막 단계만 plaintext).
-    stage_count = len(groups)
+        if fns:
+            typ, ids = "function", fns
+        elif syms:
+            typ, ids = "symbol", syms[:1]
+        else:
+            typ, ids = "runtime", [s.get("title", "")]
+        primary = ids[0]
+        n = src.get(primary, {})
+        if typ == "function":
+            parts = []
+            for fid in ids:
+                info = src.get(fid, {})
+                body = info.get("code") or "(소스 없음)"
+                parts.append(f"// ── func {fid}"
+                             + (f" · {info.get('file')}" if info.get("file") else "") + " ──\n" + body)
+            code = "\n\n".join(parts)
+            label = "func " + " · ".join(ids)
+        else:
+            code = n.get("code") or (f"런타임/실행 증거 (JavaScript 함수 아님)\n\n단계: {s.get('title', '')}\n"
+                                     f"값: {s.get('subtitle', '')}\n증거: {s.get('evidence', '')}")
+            label = primary if typ == "symbol" else ""
+        facts = (n.get("resolved_facts", []) + source_facts(code)) if typ != "runtime" else []
+        nodes.append({
+            "id": f"s{si}n0", "stage": si, "kind": s.get("kind", "orchestrate"),
+            "kindLabel": s.get("kind_label"),
+            "label": label,
+            "title": s.get("title", ""), "title_ko": s.get("title_ko") or s.get("title", ""),
+            "subtitle": s.get("subtitle", ""),
+            "evidence": s.get("evidence", ""), "facts": facts, "code": code,
+            "file": n.get("file", ""), "anchorType": typ, "anchor": primary,
+            "anchors": ids,
+            "role": n.get("role") or s.get("kind", ""),
+        })
+    stage_count = len(stages)
     for nd in nodes:
         nd["subrole"] = subrole(nd["kind"], nd["stage"] == stage_count - 1)
-        # 중간 verify(MAC·태그 검증)는 색은 intermediate 를 쓰되 열 이름은 '검증'으로 보인다.
+        # 중간 verify 는 색은 intermediate 지만 열 이름은 '검증'이다.
         nd["labelRole"] = "verify" if nd["kind"] == "verify" and nd["subrole"] == "intermediate" else nd["subrole"]
-    edges = [{"source": a, "target": b}
-             for i in range(len(groups) - 1) for a in groups[i] for b in groups[i + 1]]
+    edges = [{"source": a["id"], "target": b["id"]} for a, b in zip(nodes, nodes[1:])]
     return {"nodes": nodes, "edges": edges, "stageCount": stage_count}
 
 
@@ -392,12 +362,10 @@ def render(wallet, flow, target, exclude=()):
                  for fid, info in all_sources.items()]
     store = storage_access(flow, inventory)
     steps = algorithm_steps(flow)
-    # 주석 없는 수식형 알고리즘 — export_verified_flow 가 단일 생성기(src/algorithm)로 뽑아 흐름에
-    # 담은 것을 쓴다. 담기지 않은 흐름(옛 fixture 등)일 때만 같은 생성기로 뽑는다.
+    # export 가 흐름에 담은 알고리즘을 우선 쓰고, 없을 때만 같은 생성기로 뽑는다.
     algo = flow.get("algorithm") or []
     if not algo:
         try:
-            from algorithm import for_flow as _algo_for_flow   # BASE/src 는 모듈 머리에서 sys.path 에 있다
             algo = _algo_for_flow(flow, BASE)
         except Exception:
             algo = []
@@ -410,12 +378,12 @@ def render(wallet, flow, target, exclude=()):
         + "// 자동 추출 근거\n" + "\n".join(f"// - {x}" for x in info.get('resolved_facts', []) + source_facts(info['code']))
         + f"\n\n{info['code']}" for fid, info in all_sources.items())
 
-    _raw = flow.get("title", wallet) or wallet
-    # 지갑 이름만 남긴다: 'X verified …' / 'X decrypt flow' / 'X 복호화 …' 꼬리를 뗀다(뷰어가 꼬리를 다시 붙임).
-    _name = re.split(r"\s+(?:verified\b|decrypt(?:ion)?\s+flow\b|복호화)", _raw, maxsplit=1,
-                     flags=re.I)[0].strip() or _raw
+    raw_title = flow.get("title", wallet) or wallet
+    # 'X verified …', 'X decrypt flow', 'X 복호화 …' 꼬리를 떼고 지갑 이름만 남긴다(뷰어가 다시 붙인다).
+    name = re.split(r"\s+(?:verified\b|decrypt(?:ion)?\s+flow\b|복호화)", raw_title, maxsplit=1,
+                    flags=re.I)[0].strip() or raw_title
 
-    # 뺀 부분은 payload(html 에 실리는 흐름 원본 포함)에서도 지운다. 그래프의 저장소 노드는 storage 를 쓰므로 둔다.
+    # 뺀 부분은 payload 의 흐름 원본에서도 지운다. storage 는 그래프 저장소 노드가 쓰므로 둔다.
     if exclude & {"algorithm", "reasoning", "selection_response"}:
         flow["llm_analysis"] = dict(flow.get("llm_analysis") or {})
         flow["selection_record"] = dict(flow.get("selection_record") or {})
@@ -440,20 +408,23 @@ def render(wallet, flow, target, exclude=()):
         "flow": flow, "graph": graph, "colors": ROLE_COLORS, "shapes": ROLE_SHAPES, "analysis": analysis,
         "steps": steps, "storage": store, "decryptorCode": decryptor_code,
         "relatedSources": related_sources, "algorithm": algo,
-        "walletName": _name, "i18n": I18N, "roleKo": ROLE_KO, "roleEn": ROLE_EN,
+        "walletName": name, "i18n": I18N, "roleKo": ROLE_KO, "roleEn": ROLE_EN,
     }
     html_parts = sorted(exclude & {"algorithm", "reasoning", "selection_response", "code", "decryptor"})
     if html_parts:
         data["exclude"] = html_parts
     payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
 
-    e = lambda x: html.escape(str(x), quote=True)
+    fields = {
+        "__TITLE__": f"{name} decrypt flow",
+        "__CONTEXT__": flow.get("context", ""),
+        "__SELECTED__": flow.get("selected_function", ""),
+        "__SCHEME__": flow.get("scheme", ""),
+        "__DECRYPTOR__": flow.get("decryptor") or flow.get("decryptor_path", ""),
+    }
     page = _PAGE
-    page = page.replace("__TITLE__", e(f"{_name} decrypt flow"))
-    page = page.replace("__CONTEXT__", e(flow.get("context", "")))
-    page = page.replace("__SELECTED__", e(flow.get("selected_function", "")))
-    page = page.replace("__SCHEME__", e(flow.get("scheme", "")))
-    page = page.replace("__DECRYPTOR__", e(flow.get("decryptor") or flow.get("decryptor_path", "")))
+    for token, value in fields.items():
+        page = page.replace(token, html.escape(str(value), quote=True))
     page = page.replace("__DATA__", payload)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(page, encoding="utf-8")
@@ -461,7 +432,7 @@ def render(wallet, flow, target, exclude=()):
 
 
 def render_png(html_path, lang="en"):
-    """Chromium 계열 브라우저로 논문용 PNG 를 생성한다. lang='ko'면 고정 UI 라벨이 한글."""
+    """Chromium 계열 브라우저 헤드리스 캡처로 논문용 PNG 를 만든다."""
     candidates = [shutil.which("chrome"), shutil.which("google-chrome"), shutil.which("chromium"),
                   shutil.which("msedge"), r"C:\Program Files\Google\Chrome\Application\chrome.exe",
                   r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
@@ -481,7 +452,6 @@ def render_png(html_path, lang="en"):
     return png, None
 
 
-# ── 단일 페이지 템플릿 (한국어, 구조도 그래프 + 옆 탭) ───────────────────────────
 _PAGE = r'''<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>__TITLE__</title><style>
 *{box-sizing:border-box}
@@ -546,9 +516,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:var(--code);color:var(
 .code-head button{border:0;background:var(--line);border-radius:8px;padding:8px 13px;font-weight:700;cursor:pointer}.code-head button:hover{background:#dde3ee}
 .code-window pre{margin:0;border-radius:0;max-height:none;height:100%;padding:20px;font-size:11px}
 .paper-banner{display:none}
-/* 논문 캡처 모드: 헤더 + 알고리즘 배너 크게, 그래프 유지, 사이드/툴바 숨김 */
 body.paper{background:#fff}
-/* 배너는 콘텐츠 높이만, 그래프(.body)가 남은 세로를 채우게 한다(배너 늘어남 방지). */
 body.paper .app{grid-template-rows:auto auto 1fr}
 body.paper aside,body.paper .toolbar{display:none}
 body.paper .body{grid-template-columns:1fr}
@@ -611,7 +579,7 @@ body.paper #langBtn{display:none}
 const D=JSON.parse(document.getElementById('payload').textContent);
 if(new URLSearchParams(location.search).get('paper')==='1')document.body.classList.add('paper');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-// 한/영 토글: 고정 UI 라벨만 바꾼다(값·파라미터·키·알고리즘 = 내용은 그대로). 토글은 ?lang= 로 리로드.
+// 고정 UI 라벨만 한/영으로 바꾼다. 내용(값·키·알고리즘)은 그대로 두고, 토글은 ?lang= 로 리로드한다.
 const LANG=new URLSearchParams(location.search).get('lang')==='ko'?'ko':'en';
 document.documentElement.lang=LANG;
 const t=k=>{const e=(D.i18n||{})[k];return e?(e[LANG]||e.en):k;};
@@ -622,7 +590,6 @@ document.getElementById('pageTitle').textContent=D.walletName+' '+t('flowSuffix'
 {const b=document.getElementById('langBtn');if(b){b.textContent=LANG==='ko'?'EN':'한글';
   b.onclick=()=>{const p=new URLSearchParams(location.search);p.set('lang',LANG==='ko'?'en':'ko');location.search=p.toString();};}}
 {const d=document.getElementById('detail');if(d)d.innerHTML=`<h3>${esc(t('selectPrompt'))}</h3><p class="sub">${esc(t('detailSub'))}</p>`;}
-// 제외한 부분(D.exclude)의 탭·버튼·창을 없앤다. 내용은 payload 에 애초에 실리지 않는다.
 const EX=new Set(D.exclude||[]);
 const dropEl=id=>{const el=document.getElementById(id);if(el)el.remove();};
 [['sum','algorithm'],['why','reasoning'],['code','code']].forEach(([tab,part])=>{if(EX.has(part)){
@@ -639,17 +606,11 @@ const PAPER=document.body.classList.contains('paper');
 const SC=Math.max(1,D.graph.stageCount),nodeW=PAPER?288:190,GAP=PAPER?32:20;
 const PADX=PAPER?22:16,FY=PAPER?36:24,T0=PAPER?30:21,TLH=PAPER?29:19,MIDGAP=PAPER?12:6,SLH=PAPER?25:17,BOTPAD=PAPER?13:9;
 const TMAX=PAPER?21:19,SMAX=PAPER?27:26,TLN=3,SLN=PAPER?5:3;
-// 노드 높이를 내용(제목·세부 줄 수)에 맞춰 가변으로 계산한다(빈 카드 방지).
 const NL={};D.graph.nodes.forEach(n=>{
-  // 저장소 노드는 '어디서'(백엔드: IndexedDB·확장 저장소 등)를 항상 앞세워 '어디 키에서 어떤 값'을
-  // 또렷이 보인다. 백엔드는 storage_access(지갑 무관)가 추출한 값, 키·필드는 노드 세부 그대로.
   let sub=n.subtitle;
   if(n.kind==='storage'&&D.storage){
-    // 위치 접두(extension storage:/record fields:/storage key …;)를 떼고 읽은 값만 남긴 뒤,
-    // 구체 위치(D.storage.store: 'localStorage → keyringState' 등)를 앞세운다.
     const body=String(sub||'').replace(/^(extension storage:|IndexedDB vault input\b[:,]?|record fields:|storage key\b[^;]*;)\s*/i,'').trim();
     const where=D.storage.store||D.storage.backend||'';
-    // 위치를 모르면 세부만, 세부에 이미 위치가 들어 있으면 중복해 붙이지 않는다.
     if(where&&!body.toLowerCase().includes(where.toLowerCase()))sub=body?`${where} · ${body}`:where;
     else sub=body||where;}
   const t=wrapLines(nodeTitle(n),TMAX,TLN),s=wrapLines(cleanSub(sub),SMAX,SLN,true),rt=n.anchorType==='runtime';
@@ -673,24 +634,19 @@ D.graph.edges.forEach(e=>{const a=pos[e.source],b=pos[e.target],p=document.creat
   p.dataset.source=e.source;p.dataset.target=e.target;eg.appendChild(p)});
 const ng=document.createElementNS(NS,'g');svg.appendChild(ng);
 function txt(g,x,y,s,c,m=24){const t=document.createElementNS(NS,'text');t.setAttribute('x',x);t.setAttribute('y',y);t.setAttribute('class',c);t.textContent=s&&s.length>m?s.slice(0,m-1)+'…':(s||'');g.appendChild(t)}
-// 공백 없는 긴 토큰(.phantom-labs.encryption.encryptionKey 같은 키/경로)은 카드 밖으로 넘치므로
-// 구분자(. / → · _ -) 뒤에서 maxc 이하 조각으로 쪼갠다(그래도 길면 하드 슬라이스). 공백 삽입 없음.
-// 표시 폭: 한글·한자·전각 글자는 라틴 글자보다 넓어(약 1.6배) 글자 수로만 자르면 카드 밖으로 넘친다.
+// 공백 없는 긴 키/경로 토큰은 구분자 뒤에서 쪼갠다. 한글·전각 글자는 폭을 약 1.6배로 센다.
 function visW(s,wide){if(!wide)return s.length;let w=0;for(const ch of s)w+=/[ᄀ-ᇿ　-鿿가-힯＀-￯]/.test(ch)?1.6:1;return w;}
 function breakToken(x,maxc,wide){if(visW(x,wide)<=maxc)return [x];const parts=x.split(/(?<=[.\/→·_-])/),out=[];let cur='';
   for(const p of parts){const t=cur+p;if(visW(t,wide)>maxc&&cur){out.push(cur);cur=p}else cur=t}if(cur)out.push(cur);
   return out.flatMap(seg=>seg.length>maxc?(seg.match(new RegExp('.{1,'+maxc+'}','g'))||[seg]):[seg]);}
 function wrapLines(s,maxc,maxl,wide){s=(s||'').trim();if(!s)return [];const w=s.split(/\s+/).flatMap(x=>breakToken(x,maxc,wide)),out=[];let cur='';for(const x of w){const t=cur?cur+' '+x:x;if(visW(t,wide)>maxc&&cur){out.push(cur);cur=x}else cur=t}if(cur)out.push(cur);if(out.length>maxl){const k=out.slice(0,maxl);k[maxl-1]=(k[maxl-1]+' '+out.slice(maxl).join(' ')).slice(0,maxc-1)+'…';return k}return out}
-// 노드 세부에서 '평가용 증거'(정답지 대조·지문 일치 등 복호화 원리와 무관한 꼬리)만
-// 걷어낸다. 저장소 위치·추출 필드·KDF/cipher 파라미터 같은 '어디서 어떤 값'은 보존한다.
-// 지갑 무관 범용 규칙(파이프라인이 추출한 값을 지우지 않고 보여줌).
+// 노드 세부에서 평가용 꼬리(정답지 대조·지문 일치)만 걷어낸다.
 function cleanSub(s){s=String(s||'');
   s=s.replace(/;?\s*pipeline\/answer-key[^;]*/ig,'').replace(/;?\s*answer-key fingerprint equal/ig,'');
   s=s.replace(/;?\s*hashe?s? (?:equal|matched)[^;]*/ig,'').replace(/;?\s*fingerprints? equal/ig,'');
   s=s.replace(/;\s*\d+\s*mnemonics?\b[^;]*/ig,'');
   s=s.replace(/\s{2,}/g,' ').replace(/^[;,\s]+|[;,\s]+$/g,'').trim();
   return s;}
-// 서브그래프와 같은 역할 모양(다이아몬드/원/삼각형/육각형/사각형)을 카드에 작게 박는다.
 function shapeMark(g,kind,cx,cy,s,col){
   const sh=(D.shapes||{})[kind]||'square';let el;
   if(sh==='circle'){el=document.createElementNS(NS,'circle');el.setAttribute('cx',cx);el.setAttribute('cy',cy);el.setAttribute('r',s-1);}
@@ -703,7 +659,6 @@ function shapeMark(g,kind,cx,cy,s,col){
 D.graph.nodes.forEach(n=>{const p=pos[n.id],g=document.createElementNS(NS,'g');g.setAttribute('class','node');g.setAttribute('transform',`translate(${p.x},${p.y})`);g.dataset.id=n.id;
   const col=D.colors[n.subrole]||'#64748b',L=NL[n.id];
   const r=document.createElementNS(NS,'rect');r.setAttribute('width',nodeW);r.setAttribute('height',p.h);r.setAttribute('rx',14);r.setAttribute('class','card');r.setAttribute('stroke',col);g.appendChild(r);
-  // 종류 = 카드 테두리색 + func id 앞 역할 모양 불릿(서브그래프 범례와 동일: 다이아/원/삼각/육각/사각).
   shapeMark(g,n.subrole,PADX+6,FY-5,PAPER?7:6,col);
   let cy;
   if(L.rt){cy=FY;L.t.forEach((ln,i)=>{txt(g,i===0?PADX+(PAPER?22:18):PADX,cy,ln,'ntitle',999);cy+=TLH});}
@@ -719,11 +674,8 @@ function select(id){document.querySelectorAll('.node').forEach(x=>x.classList.to
     +`<div class="kv"><b>${esc(t('kvEvidence'))}</b><span>${esc(n.evidence)}</span><b>${esc(t('kvFile'))}</b><span>${esc(n.file||t('outsidePkg'))}</span><b>${esc(t('kvRole'))}</b><span>${esc(n.role)}</span></div>`
     +`${(n.facts||[]).length?`<div class="kv"><b>${esc(t('kvAuto'))}</b><span>${esc((n.facts||[]).slice(0,6).join(' · '))}</span></div>`:''}`
     +(EX.has('code')?'':`<h4 style="font-size:12px;margin:10px 0 4px">${esc(t('origSource'))}</h4><pre>${esc(n.code)}</pre>`)}
-// 알고리즘 요약 탭 + 논문 배너
-// 세부(저장소줄·산문 단계)는 옆 패널 탭에만(논문 배너는 헤더+알고리즘만).
 setText('sumStore',[D.storage.store&&`${t('storageLabel')}: ${D.storage.store}`,D.storage.fields&&`${t('readValues')}: ${D.storage.fields}`].filter(Boolean).join(' · '));
 setHTML('sumSteps',D.steps.map(s=>`<li>${esc(s.role?`${roleLabel(s.role)}: ${s.detail}`:s.detail)}</li>`).join(''));
-// 주석 없는 수식형 알고리즘 (codify 와 동일 생성기 산출). 비면 블록 숨김.
 const algoText=(D.algorithm||[]).join('\n');
 function hlAlgo(t){return t.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))
   .replace(/\b(GetValuesFromVault)\b/g,'<span class="vault">$1</span>')
@@ -733,7 +685,6 @@ function hlAlgo(t){return t.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&g
   .replace(/(==|\|\||→)/g,'<span class="op">$1</span>')}
 ['pbAlgo','sumAlgo'].forEach(id=>{const el=document.getElementById(id);if(el){if(algoText)el.innerHTML=hlAlgo(algoText);else el.style.display='none'}});
 if(!algoText){const l=document.getElementById('sumAlgoLabel');if(l)l.style.display='none'}
-// LLM 추론 탭
 const A=D.analysis||{};
 function block(title,val){if(val==null||val==='')return '';
   if(Array.isArray(val)){const items=val.map(x=>typeof x==='object'?`<li><b>${esc(x.function||x.name||'')}</b> ${esc(x.reason||x.detail||'')}</li>`:`<li>${esc(x)}</li>`).join('');return `<h4>${title}</h4><ul>${items}</ul>`}
@@ -742,18 +693,14 @@ setHTML('panel-why',
   block(t('whySummary'),A.summary)+block(t('whyReason'),A.why_selected)+block(t('whyRecon'),A.reconstruction)
   +block(t('whyRejected'),A.rejected_candidates)+block(t('whyUncertain'),A.uncertainty)
   +(A.selection_response?`<h4>${esc(t('whyRaw'))}</h4><pre>${esc(A.selection_response)}</pre>`:''));
-// 코드 탭
 const seen=(D.flow.evidence_functions||[]);
 setHTML('codeButtons',seen.map(f=>`<button data-fn="${esc(f)}">func ${esc(f)} ${esc(t('viewSrc'))}${String(f)===String(D.flow.selected_function)?esc(t('selectedMark')):''}</button>`).join(''));
 document.querySelectorAll('#codeButtons button').forEach(btn=>btn.onclick=()=>{const n=D.graph.nodes.find(x=>x.anchor===btn.dataset.fn);if(n){activate('code');select(n.id)}else{document.getElementById('detail').innerHTML=`<h3>func ${esc(btn.dataset.fn)}</h3><p class="sub">${esc(t('noNode'))}</p>`}});
-// 탭 전환
 function activate(tab){document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));
   document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('active',p.id==='panel-'+tab))}
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>activate(b.dataset.tab));
-// 툴바
 document.getElementById('all').onclick=()=>document.querySelectorAll('.selected').forEach(x=>x.classList.remove('selected'));
 document.getElementById('selected').onclick=()=>{const n=D.graph.nodes.find(x=>x.anchor===D.flow.selected_function);if(n)select(n.id)};
-// 모달
 const decModal=document.getElementById('decModal'),srcModal=document.getElementById('srcModal');
 setText('decCode',D.decryptorCode);
 setText('srcCode',D.relatedSources);
@@ -762,15 +709,17 @@ onClick('openSources',()=>srcModal.classList.add('open'));
 document.querySelectorAll('.modal [data-close]').forEach(b=>b.onclick=()=>b.closest('.modal').classList.remove('open'));
 document.querySelectorAll('.modal').forEach(m=>m.onclick=e=>{if(e.target===m)m.classList.remove('open')});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelectorAll('.modal.open').forEach(m=>m.classList.remove('open'))});
+// PNG 캡처 창 폭은 고정이라, 단계가 많아 넘치면 페이지 전체를 줄여 잘리지 않게 한다.
+if(PAPER){const sw=document.documentElement.scrollWidth;if(sw>innerWidth)document.documentElement.style.zoom=innerWidth/sw}
 </script></body></html>'''
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("wallets", nargs="*")
-    ap.add_argument("--input", default=str(BASE / "research" / "verified_decrypt_flows.json"))
+    ap = argparse.ArgumentParser(description="검증된 복호화 흐름(*.verified.json)을 HTML·PNG 로 렌더링")
+    ap.add_argument("wallets", nargs="*", help="여러 흐름을 담은 입력에서 그릴 키 (기본 전부)")
+    ap.add_argument("--input", required=True, help="*.verified.json 또는 {flows: {...}} 묶음")
     ap.add_argument("--out-dir", default=str(BASE / "out" / "llm_output" / "decrypt_flow"))
-    ap.add_argument("--no-png", action="store_true", help="논문용 PNG 자동 생성 생략")
+    ap.add_argument("--no-png", action="store_true", help="PNG 생성 생략")
     ap.add_argument("--langs", default="en,ko", help="PNG 언어(쉼표구분, 예: en,ko 또는 en)")
     ap.add_argument("--exclude", default="",
                     help="결과물에서 뺄 부분(쉼표구분). 기본은 모두 생성. 가능: " + ", ".join(EXCLUDABLE))
@@ -778,7 +727,7 @@ def main():
     try:
         exclude = parse_exclude(a.exclude)
     except ValueError as e:
-        raise SystemExit(str(e))
+        raise SystemExit(str(e)) from None
     payload = json.loads(Path(a.input).read_text(encoding="utf-8"))
     flows = payload.get("flows") or {payload.get("wallet_key", "result"): payload}
     langs = [x.strip() for x in a.langs.split(",") if x.strip()

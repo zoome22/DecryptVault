@@ -1,33 +1,24 @@
-# -*- coding: utf-8 -*-
-"""코드 작성 지시문(c3) — codify 단계에서 선택된 흐름을 복호화기 코드로 옮긴다.
+"""코드 작성 지시문(c3). 선택·분석 응답, 선택된 흐름의 소스, cryptolib 연산, record 구조로 decrypt 를 짜게 한다.
 
-분석은 선택·분석 지시문(v12)의 응답에서 끝난다. 이 지시문은 선택된 흐름에 대한 것만 준다.
-  [1] 선택·분석 응답 원문(원장 기록 그대로)
-  [2] 선택된 흐름의 소스: 선택 지시문과 같은 흐름 규칙(selection_protocol.flow_functions)으로
-      고른 선택 후보의 흐름 함수와, 분석이 가리킨 함수
-  [3] 토대(cryptolib) 연산의 호출 형태 — 실행 환경의 계약. 스킴 템플릿·기본값·표준 참고값은
-      주지 않는다(특정 지갑에 맞춘 값이 되기 때문).
-  [4] record 구조(설치 저장소의 키와 형식, 값 제외) 가운데 분석이 이름을 든 필드를 가진 객체
-지갑명·정답에 의존하지 않는다.
+스킴 템플릿·기본값은 주지 않는다(특정 지갑에 맞춘 값이 되기 때문).
 """
 from __future__ import annotations
 
 import json
 import re
-from typing import Any, Optional
+from typing import Any
 
-from selection_protocol import EN, callee_map, code_of, edges, flow_functions, nodes_by_id, num_key  # (src)
+from selection_protocol import EN, callee_map, code_of, edges, flow_functions, nodes_by_id, num_key
 
 VERSION = "c3-en" if EN else "c3"
 
-# 토대 연산(src/decryptors/cryptolib.py)의 호출 형태. 실행 환경에 전역으로 주어진다.
+# src/decryptors/cryptolib.py 의 호출 형태. 실행 환경에 전역으로 주어진다.
 _PRIMITIVES_KO = """- 인코딩: as_bytes(x), from_b64(s), from_b58(s), from_hex(s), to_utf8(b)
 - KDF: pbkdf2(password, salt, iterations, dklen, hash), scrypt(password, salt, n, r, p, dklen), argon2id(password, salt, time_cost, memory_cost, parallelism, dklen)
 - 복호화: aes_gcm_decrypt(key, iv, data, aad=None), aes_ctr_decrypt(key, iv, data), aes_cbc_decrypt(key, iv, data, unpad=True), chacha20poly1305_decrypt(key, nonce, data), secretbox_open(key, nonce, ciphertext)
 - 해시·MAC: keccak256(b), sha256(b), sha512(b), hmac_sha256(key, data), ct_equal(a, b)
 - 기타: bip39_from_entropy(b), find_records(record, fields) → [(경로, 객체)]"""
 
-# 영어판(DV_LANG=en). final_run_en/prompts/labels_en.md 의 PRIMITIVES 라벨 대응표 그대로.
 _PRIMITIVES_EN = """- Encoding: as_bytes(x), from_b64(s), from_b58(s), from_hex(s), to_utf8(b)
 - KDF: pbkdf2(password, salt, iterations, dklen, hash), scrypt(password, salt, n, r, p, dklen), argon2id(password, salt, time_cost, memory_cost, parallelism, dklen)
 - Decryption: aes_gcm_decrypt(key, iv, data, aad=None), aes_ctr_decrypt(key, iv, data), aes_cbc_decrypt(key, iv, data, unpad=True), chacha20poly1305_decrypt(key, nonce, data), secretbox_open(key, nonce, ciphertext)
@@ -69,7 +60,7 @@ _TEMPLATE_KO = """코드 작성 지시문({VERSION})
 ```
 """
 
-# 영어판(DV_LANG=en). final_run_en/prompts/code_c3-en.txt 와 글자까지 같다.
+# final_run_en/prompts/code_c3-en.txt 와 글자까지 같아야 한다.
 _TEMPLATE_EN = """Code-writing instruction ({VERSION})
 
 [Task] In the previous step, func {FUNC} was chosen and analyzed ([1]). Write `def decrypt(record, password)`, checking that analysis against the sources of the selected flow ([2]). Do not redo the selection or the analysis.
@@ -106,11 +97,8 @@ _TEMPLATE_EN = """Code-writing instruction ({VERSION})
 TEMPLATE = _TEMPLATE_EN if EN else _TEMPLATE_KO
 
 
-# 번들 밖(WASM) 구현이라 소스로는 의미가 드러나지 않는 API 의 공개 구현 기준 의미.
-# [2]에 실린 소스에 그 호출이 보일 때만 [2] 끝에 붙인다(지갑 이름·함수 id 가 아니라 API 이름으로 판정).
-# 출처: trustwallet/wallet-core 공개 소스.
-# 번들 밖(WASM) API 의미 메모 — 한/영. 정규식은 공통, 텍스트만 DV_LANG 로 고른다.
-# 출처: trustwallet/wallet-core 공개 소스. {1} 은 boundary_api_notes 가 SHA 비트수로 치환한다.
+# 번들 밖(WASM) 구현이라 소스로는 의미가 드러나지 않는 API. 지갑이 아니라 API 이름으로 판정하고,
+# 의미는 trustwallet/wallet-core 공개 소스 기준이다. {1} 은 SHA 비트수로 치환된다.
 _PBKDF2_RE = re.compile(r"\.PBKDF2\.hmacSha(512|256)\s*\(")
 _HEX_ENC_RE = re.compile(r"\.HexCoding\.encode\s*\(")
 _HEX_DEC_RE = re.compile(r"\.HexCoding\.decode\s*\(")
@@ -128,7 +116,6 @@ _BOUNDARY_API_NOTES_KO: tuple[tuple[re.Pattern[str], str], ...] = (
      "앞에 0 을 채운다. [3]의 from_hex 와 같다(from_hex 는 홀수 길이를 채우지 않는다)."),
 )
 
-# 영어판(DV_LANG=en). final_run_en/prompts/labels_en.md 의 BOUNDARY note 대응표 그대로.
 _BOUNDARY_API_NOTES_EN: tuple[tuple[re.Pattern[str], str], ...] = (
     (_PBKDF2_RE,
      "`PBKDF2.hmacSha{1}(password, salt, iterations, dkLen)` (wallet-core WASM): PBKDF2-HMAC-SHA{1} key "
@@ -146,12 +133,11 @@ _BOUNDARY_API_NOTES_EN: tuple[tuple[re.Pattern[str], str], ...] = (
 BOUNDARY_API_NOTES = _BOUNDARY_API_NOTES_EN if EN else _BOUNDARY_API_NOTES_KO
 
 
-# record 구조의 str(길이,형식) 표기(wallet_parser.value_format)가 있을 때 [4] 제목에 붙이는 설명.
+# record 구조에 wallet_parser.value_format 의 str(길이,형식) 표기가 있으면 [4] 제목에 설명을 붙인다.
 FORMAT_TAG = re.compile(r'"str\(\d+,[a-z0-9|-]+\)"')
 _FORMAT_NOTE_KO = ("; 문자열은 str(길이,형식) — 형식은 값의 문자 집합·길이로 본 문법상 후보이고 여럿이면 "
                    "'|'로 모두 적었다. base64 는 패딩까지 맞을 때만 적고, 패딩 없는 base64 는 다른 형식으로 "
                    "읽히지 않을 때만 base64-nopad 로 적는다. 16자 미만은 판정하지 않는다")
-# 영어판(DV_LANG=en). final_run_en/prompts/labels_en.md 의 FORMAT_NOTE 그대로.
 _FORMAT_NOTE_EN = ("; strings are shown as str(length,format), where format is the syntactic candidate judged "
                    "from the value's character set and length; if there are several, all are listed with '|'. "
                    "base64 is listed only when the padding also fits, and unpadded base64 is listed as "
@@ -159,7 +145,7 @@ _FORMAT_NOTE_EN = ("; strings are shown as str(length,format), where format is t
                    "characters are not classified")
 FORMAT_NOTE = _FORMAT_NOTE_EN if EN else _FORMAT_NOTE_KO
 
-# flow_sources·build_prompt 의 고정 문구(한/영). labels_en.md 대응표 그대로.
+# 영어 문구는 final_run_en/prompts/labels_en.md 대응표를 따른다.
 _CALL_RELATIONS_LABEL = "Call relations: " if EN else "호출 관계: "
 _NONE_WORD = "none" if EN else "없음"
 _SELECTED_MARK = "  (selected)" if EN else "  (선택)"
@@ -176,7 +162,7 @@ _SHAPE_TRIM_NOTE = (", only objects that have a field named by the analysis"
 
 
 def boundary_api_notes(codes: dict[str, str]) -> list[str]:
-    """func id → 소스 가운데 BOUNDARY_API_NOTES 의 호출이 보이는 것의 의미 메모(보이는 func id 를 붙여)."""
+    """소스에 호출이 보이는 번들 밖 API 의 의미 메모. 끝에 호출한 func id 를 붙인다."""
     notes: dict[str, list[str]] = {}
     for fid, code in codes.items():
         for pat, text in BOUNDARY_API_NOTES:
@@ -187,36 +173,33 @@ def boundary_api_notes(codes: dict[str, str]) -> list[str]:
     return [f"- {n} {{func {', '.join(sorted(f, key=num_key))}}}" for n, f in notes.items()]
 
 
-def flow_sources(pkg: dict[str, Any], cand: Optional[dict[str, Any]], func_id: str,
+def flow_sources(pkg: dict[str, Any], cand: dict[str, Any] | None, func_id: str,
                  cited: set[str]) -> tuple[str, list[str]]:
-    """선택 후보 cand 의 흐름 함수(선택 지시문과 같은 규칙)와 분석이 가리킨 함수 중 패키지에 소스가 있는 것.
-    소스에 번들 밖 API(BOUNDARY_API_NOTES) 호출이 보이면 그 의미 메모를 끝에 붙인다."""
+    """선택 후보의 흐름 함수와 분석이 가리킨 함수 가운데 패키지에 소스가 있는 것의 [2] 절과 id 목록."""
     fid = str(func_id)
     byid = nodes_by_id(pkg)
     el = edges(pkg)
     ids = (flow_functions(cand, el) if cand else {fid}) | {str(x) for x in cited}
-    ids = sorted((i for i in ids if code_of(byid, i)), key=num_key)
+    codes = {i: code for i in sorted(ids, key=num_key) if (code := code_of(byid, i))}
+    ids = list(codes)
     callees = callee_map(el, set(ids))
     out = [_CALL_RELATIONS_LABEL
            + ("; ".join(f"{a} → {', '.join(bs)}" for a, bs in callees.items()) or _NONE_WORD)]
-    for i in ids:
-        out.append(f"### func {i}" + (_SELECTED_MARK if i == fid else "") + f"\n```js\n{code_of(byid, i)}\n```")
-    notes = boundary_api_notes({i: code_of(byid, i) for i in ids})
-    if notes:
-        out.append(_WASM_API_HEADER)
-        out += notes
+    for i, code in codes.items():
+        out.append(f"### func {i}" + (_SELECTED_MARK if i == fid else "") + f"\n```js\n{code}\n```")
+    if notes := boundary_api_notes(codes):
+        out += [_WASM_API_HEADER, *notes]
     return "\n".join(out), ids
 
 
 _TOKEN = re.compile(r"[A-Za-z_$][\w$]*")
 
 
-def trim_shape(shape: Any, text: str) -> Optional[Any]:
-    """record 구조에서 분석이 이름을 든 필드를 가진 객체만 경로째 남긴다.
+def trim_shape(shape: Any, text: str) -> Any | None:
+    """record 구조에서 분석이 이름을 든 필드를 가진 객체만 경로째 남긴다(없으면 None).
 
-    객체를 남기는 조건: 키 가운데 둘 이상이 분석에 나오거나, 하나가 나오고 그 객체의 경로에
-    분석의 낱말(4자 이상)이 들어 있다. 남긴 객체 안의 하위 객체는 분석이 이름을 든 키가 있을
-    때만 펼치고, 아니면 {…}로 접는다. 아무것도 남지 않으면 None(호출측이 전체 구조를 쓴다).
+    키가 둘 이상 나오거나, 하나 나오고 경로에 분석의 4자 이상 낱말이 있으면 남긴다. 하위 객체는
+    분석이 이름을 든 키가 있을 때만 펼치고 아니면 {…}로 접는다.
     """
     words = {w.lower() for w in _TOKEN.findall(text or "")}
     long_words = {w for w in words if len(w) >= 4}
@@ -232,26 +215,22 @@ def trim_shape(shape: Any, text: str) -> Optional[Any]:
         return {k: ((flat(v) if any(hit(str(x)) for x in v) else "{…}") if isinstance(v, dict) else v)
                 for k, v in d.items()}
 
-    def walk(node: Any, path: str) -> Optional[Any]:
+    def walk(node: Any, path: str) -> Any | None:
         if not isinstance(node, dict):
             return None
-        n_hit = sum(1 for k in node if hit(str(k)))
+        n_hit = sum(hit(str(k)) for k in node)
         if n_hit >= 2 or (n_hit == 1 and path_hit(path)):
             return flat(node)
-        kept = {}
-        for k, v in node.items():
-            sub = walk(v, f"{path}/{k}")
-            if sub is not None:
-                kept[k] = sub
+        kept = {k: sub for k, v in node.items() if (sub := walk(v, f"{path}/{k}")) is not None}
         return kept or None
 
     return walk(shape, "")
 
 
-def build_prompt(*, func_id: str, response: str, shape: Optional[Any] = None,
-                 pkg: Optional[dict[str, Any]] = None, cand: Optional[dict[str, Any]] = None,
-                 cited: Optional[set[str]] = None) -> str:
-    """c3 지시문 전문. pkg 가 없으면 [2]에, shape 가 없으면 [4]에 그 사실을 적는다."""
+def build_prompt(*, func_id: str, response: str, shape: Any | None = None,
+                 pkg: dict[str, Any] | None = None, cand: dict[str, Any] | None = None,
+                 cited: set[str] | None = None) -> str:
+    """pkg 가 없으면 [2]에, shape 가 없으면 [4]에 그 사실을 적는다."""
     flow_txt = flow_sources(pkg, cand, func_id, cited or set())[0] if pkg else _NO_EVIDENCE_PKG
     note = ""
     if shape is None:

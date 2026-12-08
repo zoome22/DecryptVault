@@ -1,17 +1,12 @@
-"""
-공통 LevelDB 리더 (Chrome 확장 storage.local / IndexedDB 추출용)
+"""Chrome 확장 storage.local / IndexedDB 용 최소 LevelDB 리더(.ldb SSTable + .log WriteBatch).
 
-- .ldb (SSTable) : 블록 파싱 + 압축 해제(snappy/zstd/zlib via cramjam)
-- .log           : 32KB 블록 디프레이밍 + WriteBatch 파싱
-- read_leveldb(dir) : 디렉터리의 모든 .ldb/.log 를 읽어 (key, value) bytes 목록 반환
-                      (로그가 sstable 보다 최신이므로 key 중복 시 로그 우선)
-
-필요: pip install cramjam
+압축 블록을 풀려면 cramjam 이 필요하다.
 """
 
-import os
 import glob
+import os
 import struct
+import zlib
 
 try:
     import cramjam
@@ -35,12 +30,11 @@ def _varint(b, i):
 def _decompress(data: bytes, comp: int) -> bytes:
     if comp == 0:
         return data
-    if comp == 1:  # snappy (raw block format)
+    if comp == 1:  # raw snappy(프레이밍 없음)
         return bytes(cramjam.snappy.decompress_raw(data))
-    if comp == 2:  # zstd
+    if comp == 2:
         return bytes(cramjam.zstd.decompress(data))
-    if comp == 4:  # zlib
-        import zlib
+    if comp == 4:
         return zlib.decompress(data)
     raise ValueError(f"unknown compression type {comp}")
 
@@ -105,16 +99,13 @@ def read_sstable(path):
                 out.extend(_parse_block(read_block(off, sz)))
             except Exception:
                 continue
-    # internal key: user_key(8바이트 seq/type 트레일러 제거)
-    cleaned = []
-    for k, v in out:
-        uk = k[:-8] if len(k) > 8 else k
-        cleaned.append((uk, v))
-    return cleaned
+    # internal key 끝의 8바이트(seq/type)를 떼어 user key 만 남긴다.
+    return [(k[:-8] if len(k) > 8 else k, v) for k, v in out]
 
 
 def read_log(path):
-    b = open(path, "rb").read()
+    with open(path, "rb") as f:
+        b = f.read()
     BS = 32768
     results = []
     frag = b""
@@ -155,13 +146,13 @@ def read_log(path):
             try:
                 if t == 1:  # PUT
                     klen, i = _varint(batch, i)
-                    key = batch[i:i + klen]; i += klen
+                    key, i = batch[i:i + klen], i + klen
                     vlen, i = _varint(batch, i)
-                    val = batch[i:i + vlen]; i += vlen
+                    val, i = batch[i:i + vlen], i + vlen
                     kvs.append((key, val))
                 elif t == 0:  # DELETE
                     klen, i = _varint(batch, i)
-                    key = batch[i:i + klen]; i += klen
+                    key, i = batch[i:i + klen], i + klen
                     kvs.append((key, None))
                 else:
                     break
@@ -171,7 +162,7 @@ def read_log(path):
 
 
 def read_leveldb(directory):
-    """디렉터리의 모든 .ldb/.log 레코드를 합쳐 반환. 로그(최신) 우선."""
+    """디렉터리의 .ldb, .log 순으로 모든 레코드를 이어 붙인다(뒤쪽 로그가 더 최신)."""
     recs = []
     for p in sorted(glob.glob(os.path.join(directory, "*.ldb"))):
         recs.extend(read_sstable(p))

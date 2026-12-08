@@ -1,0 +1,183 @@
+{
+  "title": "MetaMask decrypt flow",
+  "context": "MetaMask browser-extension KeyringController vault (Jelly call graph)",
+  "selected_function": "73943",
+  "scheme": "JSON.parse(vault) → PBKDF2-HMAC-SHA256 → AES-256-GCM → UTF-8/JSON.parse",
+  "inputs": {
+    "llm_json": "tests/fixtures/pkgs/metamask_llm.json",
+    "jelly": "jelly/metamask-13.55.0.0/callgraph/background.callgraph.json",
+    "src_dir": "jelly/metamask-13.55.0.0/src"
+  },
+  "stages": [
+    {
+      "slot": "①",
+      "kind": "storage",
+      "functions": [
+        "73942",
+        "73953",
+        "73943"
+      ],
+      "title": "Vault load",
+      "title_ko": "Vault load",
+      "subtitle": "JSON.parse(t) → {data, iv, salt, keyMetadata}",
+      "evidence": "The vault arrives as a JSON string t and JSON.parse(t) produces the record {data, iv, salt, keyMetadata}. data (ciphertext), iv and salt are base64 strings decoded with Buffer.from(x,\"base64\"). keyMetadata is an object holding params.iterations. 73953 and 73942 read salt and keyMetadata before running the KDF. The storage location is unconfirmed.",
+      "store": "KeyringController.vault (JSON string); storage backend unconfirmed"
+    },
+    {
+      "slot": "②",
+      "kind": "kdf",
+      "functions": [
+        "73945",
+        "73942",
+        "73953"
+      ],
+      "title": "Key derivation",
+      "title_ko": "Key derivation",
+      "subtitle": "PBKDF2(pw, salt, iterations, 32, SHA-256)",
+      "evidence": "The password is UTF-8 encoded with Buffer.from(password,\"utf-8\") and imported as a raw PBKDF2 key. The key is derived with PBKDF2 using SHA-256, salt decoded from base64 record.salt, and iteration count from record.keyMetadata.params.iterations. If keyMetadata is missing a default constant r is used, whose value is unconfirmed. Output is a 256-bit AES-GCM key (usages encrypt/decrypt); non-extractable when 73942 calls with false, extractable when 73953 calls with true so the key string can be exported. The derived key is passed to d()."
+    },
+    {
+      "slot": "③",
+      "kind": "decrypt",
+      "functions": [
+        "73943"
+      ],
+      "title": "AES-GCM decryption",
+      "title_ko": "AES-GCM decryption",
+      "subtitle": "AES-256-GCM(key, iv=record.iv, data=record.data)",
+      "evidence": "The cipher is AES-256-GCM via crypto.subtle.decrypt({name:\"AES-GCM\", iv}). The IV is decoded from base64 record.iv. The evidence gives 16 bytes as the generation length (byte_length=16@73941), not the 12 bytes GCM normally uses. No additional data is passed. The 128-bit GCM tag is appended to data and checked implicitly by WebCrypto (tag length is the WebCrypto default, not stated in the evidence). If the tag check fails, the function throws \"Incorrect password\"."
+    },
+    {
+      "slot": "④",
+      "kind": "verify",
+      "functions": [
+        "73943",
+        "73942",
+        "73953",
+        "73958",
+        "73959"
+      ],
+      "title": "Plaintext interpretation",
+      "title_ko": "Plaintext interpretation",
+      "subtitle": "JSON.parse(toUtf8(plaintext)) → vault/keyring object",
+      "evidence": "The decrypted bytes are decoded as UTF-8 then JSON.parsed into the vault object, which is the keyring/seed data. The inner field names are unconfirmed. 73958 and 73959 call it through u(password, vault) and pass the result on to re-encrypt or upgrade it; 73953 returns {exportedKeyString, vault, salt}."
+    }
+  ],
+  "llm_analysis": {
+    "summary": "MetaMask's KeyringController vault is decrypted by deriving a 256-bit key with PBKDF2-HMAC-SHA256 (salt and iteration count from the stored record) and decrypting the base64 ciphertext with AES-256-GCM, then UTF-8/JSON parsing the plaintext into the keyring object.",
+    "why_selected": "func 73943 has the most complete flow. Through its callers 73942, 73945 and 73953 it covers all four stages, and the salt, IV, ciphertext and iteration count all come from the stored vault record. func 79541 is only a generic AES-GCM primitive whose scrypt flow never interprets the plaintext, and func 71222 uses the password as its own salt with a fixed 2000 iterations, so none of its KDF values come from the record.",
+    "reconstruction": "①Vault load: JSON.parse(t) → {data, iv, salt, keyMetadata}; data/iv/salt are base64, keyMetadata holds params.iterations. ②KDF: UTF-8 password → raw PBKDF2 key → deriveKey PBKDF2/SHA-256 with record.salt and keyMetadata.params.iterations → 256-bit AES-GCM key. ③Decryption: AES-256-GCM with iv from record.iv over base64 data; throws \"Incorrect password\" on tag failure. ④Plaintext: UTF-8 decode then JSON.parse into the keyring/seed object.",
+    "uncertainty": "The storage backend/location of the vault JSON is unconfirmed. The default keyMetadata constant r (used when keyMetadata is missing) is unconfirmed. The GCM tag length is the WebCrypto default (128-bit) and not stated in the evidence. The inner keyring field names are unconfirmed.",
+    "rejected_candidates": [
+      {
+        "function": "79541",
+        "reason": "generic AES-GCM primitive on a scrypt flow that never interprets the plaintext"
+      },
+      {
+        "function": "71222",
+        "reason": "uses the password as its own salt with fixed 2000 iterations; KDF values do not come from the record"
+      }
+    ]
+  },
+  "decryptor_path": "tests/fixtures/decryptors/metamask__func73943.py",
+  "wallet_key": "metamask",
+  "run_index": 1,
+  "evidence_functions": [
+    "73942",
+    "73943",
+    "73945",
+    "73953",
+    "73958",
+    "73959"
+  ],
+  "ungrounded_declared_functions": [],
+  "grounding_methods": {
+    "73942": "package_verified",
+    "73943": "package_verified",
+    "73945": "package_verified",
+    "73953": "package_verified",
+    "73958": "package_verified",
+    "73959": "package_verified"
+  },
+  "selection_record": {
+    "type": "response",
+    "id": "f9a270344b97",
+    "at_utc": "2026-12-07T09:49:09.074358+00:00",
+    "llm_json": "tests/fixtures/pkgs/metamask_llm.json",
+    "func_id": "73943",
+    "source": "mcp.codify",
+    "model": null,
+    "parsed": {
+      "select": "73943",
+      "kdf": "PBKDF2-HMAC-SHA256 (iterations from keyMetadata.params.iterations, salt from record.salt, 256-bit key)",
+      "cipher": "AES-256-GCM",
+      "stages": [
+        {
+          "slot": "①",
+          "round": 1,
+          "kind": "storage",
+          "text": "Vault load: The vault arrives as a JSON string `t`, and its storage location is unconfirmed. `JSON.parse(t)` produces the record `{data, iv, salt, keyMetadata}`. `data` (the ciphertext), `iv` and `salt` are base64 strings, each decoded with `Buffer.from(x,\"base64\")`. `keyMetadata` is an object holding `params.iterations`. 73953 and 73942 read `salt` and `keyMetadata` before running the KDF.",
+          "functions": [
+            "73942",
+            "73953",
+            "73943"
+          ],
+          "status": "ok"
+        },
+        {
+          "slot": "②",
+          "round": 1,
+          "kind": "kdf",
+          "text": "KDF: The password is UTF-8 encoded with `Buffer.from(password,\"utf-8\")` and imported as a raw PBKDF2 key. The key is derived with PBKDF2 using SHA-256, with the salt decoded from base64 `record.salt` and the iteration count taken from `record.keyMetadata.params.iterations`. If `keyMetadata` is missing, a default constant `r` is used, and its value is unconfirmed. The output is a 256-bit AES-GCM key with usages encrypt/decrypt. It is non-extractable when 73942 calls it with `false` and extractable when 73953 calls it with `true`, so 73953 can export the key string. The derived key is passed to `d()` as its key input.",
+          "functions": [
+            "73945",
+            "73942",
+            "73953"
+          ],
+          "status": "ok"
+        },
+        {
+          "slot": "③",
+          "round": 1,
+          "kind": "decrypt",
+          "text": "Decryption: The cipher is AES-256-GCM via `crypto.subtle.decrypt({name:\"AES-GCM\", iv})`. The IV is decoded from base64 `record.iv`. The evidence gives 16 bytes as the generation length (byte_length=16@73941), not the 12 bytes GCM normally uses. No additional data is passed. The GCM tag is checked implicitly by WebCrypto, which expects the 128-bit tag appended to `data`; that tag length is the WebCrypto default and is not stated in the evidence. If the tag check fails, the function throws \"Incorrect password\".",
+          "functions": [
+            "73943"
+          ],
+          "status": "ok"
+        },
+        {
+          "slot": "④",
+          "round": 1,
+          "kind": "verify",
+          "text": "Plaintext interpretation: The decrypted bytes are decoded as UTF-8 and then `JSON.parse`d into the vault object, which is the keyring/seed data. The field names inside that object are unconfirmed. 73958 and 73959 call it through `u(password, vault)` and pass the result on to re-encrypt or upgrade it, and 73953 returns `{exportedKeyString, vault, salt}`.",
+          "functions": [
+            "73943",
+            "73942",
+            "73953",
+            "73958",
+            "73959"
+          ],
+          "status": "ok"
+        }
+      ],
+      "stage_issues": []
+    },
+    "response": "Reason: func 73943 has the most complete flow. Through its callers 73942, 73945 and 73953 it covers all four stages, and the salt, IV, ciphertext and iteration count all come from the stored vault record. Func 79541 is only a generic AES-GCM primitive whose scrypt flow never interprets the plaintext, and func 71222 uses the password as its own salt with a fixed 2000 iterations, so none of its KDF values come from the record.\n\nAnalysis:\n①Vault load: The vault arrives as a JSON string `t`, and its storage location is unconfirmed. `JSON.parse(t)` produces the record `{data, iv, salt, keyMetadata}`. `data` (the ciphertext), `iv` and `salt` are base64 strings, each decoded with `Buffer.from(x,\"base64\")`. `keyMetadata` is an object holding `params.iterations`. 73953 and 73942 read `salt` and `keyMetadata` before running the KDF. {func 73942, 73953, 73943}\n②KDF: The password is UTF-8 encoded with `Buffer.from(password,\"utf-8\")` and imported as a raw PBKDF2 key. The key is derived with PBKDF2 using SHA-256, with the salt decoded from base64 `record.salt` and the iteration count taken from `record.keyMetadata.params.iterations`. If `keyMetadata` is missing, a default constant `r` is used, and its value is unconfirmed. The output is a 256-bit AES-GCM key with usages encrypt/decrypt. It is non-extractable when 73942 calls it with `false` and extractable when 73953 calls it with `true`, so 73953 can export the key string. The derived key is passed to `d()` as its key input. {func 73945, 73942, 73953}\n③Decryption: The cipher is AES-256-GCM via `crypto.subtle.decrypt({name:\"AES-GCM\", iv})`. The IV is decoded from base64 `record.iv`. The evidence gives 16 bytes as the generation length (byte_length=16@73941), not the 12 bytes GCM normally uses. No additional data is passed. The GCM tag is checked implicitly by WebCrypto, which expects the 128-bit tag appended to `data`; that tag length is the WebCrypto default and is not stated in the evidence. If the tag check fails, the function throws \"Incorrect password\". {func 73943}\n④Plaintext interpretation: The decrypted bytes are decoded as UTF-8 and then `JSON.parse`d into the vault object, which is the keyring/seed data. The field names inside that object are unconfirmed. 73958 and 73959 call it through `u(password, vault)` and pass the result on to re-encrypt or upgrade it, and 73953 returns `{exportedKeyString, vault, salt}`. {func 73943, 73942, 73953, 73958, 73959}\n\nselect=73943\nkdf=PBKDF2-HMAC-SHA256 (iterations from keyMetadata.params.iterations, salt from record.salt, 256-bit key)\ncipher=AES-256-GCM",
+    "prompt_sha256": "2b353b42fbb6a6bfa8758f9176538a1dce6b6920b3abe4f1c8ede0b502621aec",
+    "prompt_path": "2b353b42fbb6.txt",
+    "prompt_version": "v12-en"
+  },
+  "xai_provenance": {
+    "generated_by": "jelly_mcp.export_verified_flow",
+    "generated_at_utc": "2026-12-07T09:49:43.309459+00:00",
+    "fixture": false
+  },
+  "algorithm": [
+    "password  = user password",
+    "ciphertext, salt, iv, iterations = GetValuesFromVault(CIPHERTEXT, SALT, IV, ITERATIONS)",
+    "key       = PBKDF2-HMAC-SHA256(password, salt, iterations, 256)",
+    "plaintext = AES-256-GCM-Decrypt(ciphertext, key, iv)"
+  ],
+  "algorithm_text": "password  = user password\nciphertext, salt, iv, iterations = GetValuesFromVault(CIPHERTEXT, SALT, IV, ITERATIONS)\nkey       = PBKDF2-HMAC-SHA256(password, salt, iterations, 256)\nplaintext = AES-256-GCM-Decrypt(ciphertext, key, iv)"
+}

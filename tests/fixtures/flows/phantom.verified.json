@@ -1,0 +1,325 @@
+{
+  "title": "Phantom decrypt flow",
+  "context": "Phantom browser-extension wallet; EncryptedStorage.decrypt (func 30041) over the extension's LevelDB/MMKV storage",
+  "selected_function": "30041",
+  "scheme": "scrypt | PBKDF2 → XSalsa20-Poly1305 → scrypt | PBKDF2 → XSalsa20-Poly1305 → JSON.parse",
+  "inputs": {
+    "llm_json": "tests/fixtures/pkgs/phantom_llm.json",
+    "jelly": "jelly/phantom-26.38.1/callgraph/background.callgraph.json",
+    "src_dir": "jelly/phantom-26.38.1/src"
+  },
+  "stages": [
+    {
+      "slot": "①",
+      "kind": "storage",
+      "functions": [
+        "30063",
+        "30061",
+        "30048"
+      ],
+      "title": "Load device key record",
+      "title_ko": "Load device key record",
+      "subtitle": "storage.get($m4_Z1) -> {encryptedKey:{encrypted,nonce,kdf,salt,...}}",
+      "evidence": "fetchExistingKey() returns this.deps.storage.get($m4_Z1) and caches it in this.encryptionKey. The record is {encryptedKey:{encrypted, nonce, kdf, salt, iterations?, digest?}}; encrypted/nonce/salt are decoded with $m4_q2/$m4_$2.default.decode (base58 per the installed record; the analysis noted the encoding was unconfirmed). If nothing is stored it returns null and getDeviceEncryptionKey falls back to a random temporary key. The exact storage key value and backend are unconfirmed.",
+      "store": ".phantom-labs.encryption.encryptionKey in extension storage; fields base58-encoded"
+    },
+    {
+      "slot": "②",
+      "kind": "kdf",
+      "functions": [
+        "30061",
+        "30070",
+        "30071",
+        "30019",
+        "30018",
+        "30014",
+        "30008",
+        "30004",
+        "30015"
+      ],
+      "title": "Derive key from password",
+      "title_ko": "Derive key from password",
+      "subtitle": "scrypt(pw,salt,N=4096,r=8,p=1,32) | PBKDF2(pw,salt,iter,32,digest)",
+      "evidence": "Password from this.getPassword() is passed to $m4_M1(e.encryptedKey, pw). Dispatch on rec.kdf: 'scrypt' uses scrypt with N=2**12=4096, r=8, p=1, dkLen=secretbox.keyLength=32 and only the salt from the record; 'pbkdf2' uses pbkdf2 with the record's iterations and digest and dkLen=32. Any other kdf throws 'Unable to derive encryption key'. The default iterations=1e4 belongs to func 30022 outside this flow and is unconfirmed.",
+      "store": ""
+    },
+    {
+      "slot": "③",
+      "kind": "decrypt",
+      "functions": [
+        "30018",
+        "30019",
+        "30070"
+      ],
+      "title": "Open key secretbox",
+      "title_ko": "Open key secretbox",
+      "subtitle": "XSalsa20-Poly1305 secretbox.open(encrypted, nonce, key)",
+      "evidence": "nacl.secretbox.open(decode(rec.encrypted), decode(rec.nonce), key): XSalsa20-Poly1305 with a 24-byte nonce from the record. The Poly1305 tag is checked inside open; a null result throws 'Incorrect Password'. On failure it retries once with the password re-encoded as a UTF-8 string (legacy fallback). In 30070 any failure becomes $m4_X2.",
+      "store": ""
+    },
+    {
+      "slot": "④",
+      "kind": "verify",
+      "functions": [
+        "30048"
+      ],
+      "title": "Device encryption key",
+      "title_ko": "Device encryption key",
+      "subtitle": "deviceKey = Buffer.from(plaintextBytes)",
+      "evidence": "The raw plaintext bytes are the device encryption key, wrapped as $m6_vn.from(bytes). This output becomes the 'password' (key material) input of the second KDF round (②-2).",
+      "store": ""
+    },
+    {
+      "slot": "①-2",
+      "kind": "storage",
+      "functions": [
+        "30041",
+        "30042"
+      ],
+      "title": "Load content record",
+      "title_ko": "Load content record",
+      "subtitle": "e.content = {encrypted,nonce,kdf,salt,...}",
+      "evidence": "30041's argument e is the stored encrypted record and e.content has the same {encrypted, nonce, kdf, salt, ...} structure as the key record. The decryptor targets the vault seed record (a .phantom-labs.vault.seed.* key, excluding .cache.). Which caller passes the record and its exact storage location are unconfirmed.",
+      "store": ".phantom-labs.vault.seed.* -> content in extension storage; fields base58-encoded"
+    },
+    {
+      "slot": "②-2",
+      "kind": "kdf",
+      "functions": [
+        "30042",
+        "30019",
+        "30018",
+        "30014"
+      ],
+      "title": "Derive content key from device key",
+      "title_ko": "Derive content key from device key",
+      "subtitle": "scrypt(devKey,salt,4096,8,1,32) | PBKDF2(devKey,salt,iter,32,digest)",
+      "evidence": "t.foldAsync(o => $m4_M1(e.content, o)): the device key from ④-1 is the key material through the same KDF dispatch as ②-1, with parameters taken from e.content (scrypt 4096/8/1/32 or pbkdf2 with the record's iterations and digest).",
+      "store": ""
+    },
+    {
+      "slot": "③-2",
+      "kind": "decrypt",
+      "functions": [
+        "30018",
+        "30019"
+      ],
+      "title": "Open content secretbox",
+      "title_ko": "Open content secretbox",
+      "subtitle": "XSalsa20-Poly1305 secretbox.open(content.encrypted, content.nonce, key)",
+      "evidence": "Same secretbox open as ③-1 (XSalsa20-Poly1305) using e.content.nonce and the Poly1305 check, with the same legacy UTF-8 retry.",
+      "store": ""
+    },
+    {
+      "slot": "④-2",
+      "kind": "verify",
+      "functions": [
+        "30041"
+      ],
+      "title": "Parse plaintext JSON",
+      "title_ko": "Parse plaintext JSON",
+      "subtitle": "JSON.parse(Buffer.from(r).toString())",
+      "evidence": "JSON.parse(Buffer.from(r).toString()) turns the UTF-8 plaintext bytes into a JSON object which is returned. Which field holds the seed or mnemonic is unconfirmed.",
+      "store": ""
+    }
+  ],
+  "llm_analysis": {
+    "summary": "Phantom's EncryptedStorage.decrypt (func 30041) performs a two-layer decryption: it first derives a device key from the user password (scrypt or PBKDF2 per the record's kdf) and opens the stored key record with a NaCl secretbox (XSalsa20-Poly1305); it then uses that device key as key material to derive a second key and open the content secretbox, returning the JSON-parsed plaintext.",
+    "why_selected": "func 30041 is the only candidate whose own flow covers all four stages: it loads the stored key record, derives a key from the password using the record's KDF settings, opens it with secretbox, then decrypts the stored content and runs JSON.parse. 30070, 30061 and 30059 only unwrap the key, 30018 is one primitive step, and 42654 and 22333 are a generic CBC routine and an unrelated ECDH/AES-GCM envelope.",
+    "reconstruction": "① fetchExistingKey() loads the .encryption.encryptionKey record {encryptedKey:{encrypted,nonce,kdf,salt,iterations?,digest?}} with base58 fields. ② $m4_M1(encryptedKey, password) derives a 32-byte key via scrypt(N=4096,r=8,p=1) or pbkdf2(iterations,digest) selected by rec.kdf. ③ nacl.secretbox.open (XSalsa20-Poly1305, 24-byte nonce) recovers the device key bytes, with a legacy UTF-8 retry on failure. ④ The plaintext bytes become the device encryption key. ①-2 The content record e.content has the same shape. ②-2 The device key is run through the same KDF dispatch with e.content's parameters. ③-2 The content secretbox is opened the same way. ④-2 JSON.parse(Buffer.from(r).toString()) returns the plaintext object.",
+    "uncertainty": "The exact storage key value ($m4_Z1) and storage backend are unconfirmed; the base64-vs-base58 encoding was flagged unconfirmed in the analysis (the installed record's fields read as base58). The default iterations=1e4 belongs to func 30022 outside this flow. Which JSON field in the content plaintext holds the seed/mnemonic is unconfirmed.",
+    "rejected_candidates": [
+      {
+        "function": "30070",
+        "reason": "only unwraps the device key, does not decrypt the content"
+      },
+      {
+        "function": "30061",
+        "reason": "only fetches and decrypts the key record"
+      },
+      {
+        "function": "30059",
+        "reason": "only unwraps the key"
+      },
+      {
+        "function": "30018",
+        "reason": "a single primitive secretbox-open step"
+      },
+      {
+        "function": "42654",
+        "reason": "a generic AES-CBC routine unrelated to this vault"
+      },
+      {
+        "function": "22333",
+        "reason": "an unrelated ECDH/AES-GCM envelope"
+      }
+    ]
+  },
+  "decryptor_path": "tests/fixtures/decryptors/phantom__func30041.py",
+  "wallet_key": "phantom",
+  "run_index": 1,
+  "evidence_functions": [
+    "30008",
+    "30014",
+    "30015",
+    "30018",
+    "30019",
+    "30041",
+    "30042",
+    "30048",
+    "30061",
+    "30063",
+    "30070",
+    "30071"
+  ],
+  "ungrounded_declared_functions": [],
+  "grounding_methods": {
+    "30008": "package_verified",
+    "30014": "package_verified",
+    "30015": "package_verified",
+    "30018": "package_verified",
+    "30019": "package_verified",
+    "30041": "package_verified",
+    "30042": "package_verified",
+    "30048": "package_verified",
+    "30061": "package_verified",
+    "30063": "package_verified",
+    "30070": "package_verified",
+    "30071": "package_verified"
+  },
+  "selection_record": {
+    "type": "response",
+    "id": "dd4c16dd2ddc",
+    "at_utc": "2026-12-07T09:53:53.079820+00:00",
+    "llm_json": "tests/fixtures/pkgs/phantom_llm.json",
+    "func_id": "30041",
+    "source": "mcp.codify",
+    "model": null,
+    "parsed": {
+      "select": "30041",
+      "kdf": "scrypt (N=4096, r=8, p=1, dkLen=32) or PBKDF2 (record's iterations and digest), chosen by the record's `kdf` field",
+      "cipher": "XSalsa20-Poly1305 (NaCl secretbox)",
+      "stages": [
+        {
+          "slot": "①",
+          "round": 1,
+          "kind": "storage",
+          "text": "Vault load (key record): `fetchExistingKey()` returns `this.deps.storage.get($m4_Z1)`. The storage key's value and the storage backend are unconfirmed. It is cached in `this.encryptionKey`. The record is an object `{encryptedKey: {encrypted, nonce, kdf, salt, iterations?, digest?}}`. `encrypted`, `nonce` and `salt` are decoded with `$m4_q2/$m4_$2.default.decode`; the encoding is probably base64 but is unconfirmed. If nothing is stored, it logs a breadcrumb and returns null, and `getDeviceEncryptionKey` then uses a random temporary key.",
+          "functions": [
+            "30063",
+            "30061",
+            "30048"
+          ],
+          "status": "ok"
+        },
+        {
+          "slot": "②",
+          "round": 1,
+          "kind": "kdf",
+          "text": "KDF: the password comes from `this.getPassword()` and is passed to `$m4_M1(e.encryptedKey, pw)`. The code switches on `rec.kdf`. For \"scrypt\": `scrypt(pw, decode(rec.salt), {N:2**12=4096, r:8, p:1, dkLen:secretbox.keyLength=32})`, with N, r and p hard-coded and only the salt taken from the record. For \"pbkdf2\": `pbkdf2(pw, decode(rec.salt), rec.iterations, 32, rec.digest)`, with every parameter taken from the record. Any other value throws \"Unable to derive encryption key\". The default `iterations=1e4` belongs to func 30022, which is outside this flow, so it is unconfirmed.",
+          "functions": [
+            "30061",
+            "30070",
+            "30071",
+            "30019",
+            "30018",
+            "30014",
+            "30008",
+            "30004",
+            "30015"
+          ],
+          "status": "ok"
+        },
+        {
+          "slot": "③",
+          "round": 1,
+          "kind": "decrypt",
+          "text": "Decryption: `nacl.secretbox.open(decode(rec.encrypted), decode(rec.nonce), key)`. This is XSalsa20-Poly1305 with a 24-byte nonce from the record. The Poly1305 tag is checked inside `open`; a null result throws \"Incorrect Password\". If decryption fails, the code retries once with the password re-encoded as a UTF-8 string (legacy fallback). In 30070, any failure becomes `$m4_X2`.",
+          "functions": [
+            "30018",
+            "30019",
+            "30070"
+          ],
+          "status": "ok"
+        },
+        {
+          "slot": "④",
+          "round": 1,
+          "kind": "verify",
+          "text": "Plaintext interpretation: the raw plaintext bytes are the device encryption key, wrapped as `$m6_vn.from(bytes)`. This output becomes the \"password\" input of ②-2.",
+          "functions": [
+            "30048"
+          ],
+          "status": "ok"
+        },
+        {
+          "slot": "①",
+          "round": 2,
+          "kind": "storage",
+          "text": "Vault load (content): 30041's argument `e` is the stored encrypted record, and `e.content` has the same `{encrypted, nonce, kdf, salt, …}` structure. Where it is stored and which caller passes it are unconfirmed.",
+          "functions": [
+            "30041",
+            "30042"
+          ],
+          "status": "ok"
+        },
+        {
+          "slot": "②",
+          "round": 2,
+          "kind": "kdf",
+          "text": "KDF: `t.foldAsync(o => $m4_M1(e.content, o))`. The device key from ④-1 goes through the same KDF dispatch as ②-1, with parameters taken from `e.content` (scrypt 4096/8/1/32 or pbkdf2 with the record's iterations and digest).",
+          "functions": [
+            "30042",
+            "30019",
+            "30018",
+            "30014"
+          ],
+          "status": "ok"
+        },
+        {
+          "slot": "③",
+          "round": 2,
+          "kind": "decrypt",
+          "text": "Decryption: same secretbox open as ③-1 (XSalsa20-Poly1305), using `e.content.nonce` and the Poly1305 check, with the same legacy UTF-8 retry.",
+          "functions": [
+            "30018",
+            "30019"
+          ],
+          "status": "ok"
+        },
+        {
+          "slot": "④",
+          "round": 2,
+          "kind": "verify",
+          "text": "Plaintext interpretation: `JSON.parse(Buffer.from(r).toString())` turns the UTF-8 bytes into a JSON object, which is returned. Which field holds the seed or mnemonic is unconfirmed.",
+          "functions": [
+            "30041"
+          ],
+          "status": "ok"
+        }
+      ],
+      "stage_issues": []
+    },
+    "response": "Reason: func 30041 is the only candidate whose own flow covers all four stages. It loads the stored key record, derives a key from the password using the record's KDF settings, opens it with secretbox, then decrypts the stored content and runs `JSON.parse` on it. 30070, 30061 and 30059 only unwrap the key, 30018 is one primitive step, and 42654 and 22333 are a generic CBC routine and an unrelated ECDH/AES-GCM envelope.\n\nAnalysis:\n①-1 Vault load (key record): `fetchExistingKey()` returns `this.deps.storage.get($m4_Z1)`. The storage key's value and the storage backend are unconfirmed. It is cached in `this.encryptionKey`. The record is an object `{encryptedKey: {encrypted, nonce, kdf, salt, iterations?, digest?}}`. `encrypted`, `nonce` and `salt` are decoded with `$m4_q2/$m4_$2.default.decode`; the encoding is probably base64 but is unconfirmed. If nothing is stored, it logs a breadcrumb and returns null, and `getDeviceEncryptionKey` then uses a random temporary key. {func 30063, 30061, 30048}\n\n②-1 KDF: the password comes from `this.getPassword()` and is passed to `$m4_M1(e.encryptedKey, pw)`. The code switches on `rec.kdf`. For \"scrypt\": `scrypt(pw, decode(rec.salt), {N:2**12=4096, r:8, p:1, dkLen:secretbox.keyLength=32})`, with N, r and p hard-coded and only the salt taken from the record. For \"pbkdf2\": `pbkdf2(pw, decode(rec.salt), rec.iterations, 32, rec.digest)`, with every parameter taken from the record. Any other value throws \"Unable to derive encryption key\". The default `iterations=1e4` belongs to func 30022, which is outside this flow, so it is unconfirmed. {func 30061, 30070, 30071, 30019, 30018, 30014, 30008, 30004, 30015}\n\n③-1 Decryption: `nacl.secretbox.open(decode(rec.encrypted), decode(rec.nonce), key)`. This is XSalsa20-Poly1305 with a 24-byte nonce from the record. The Poly1305 tag is checked inside `open`; a null result throws \"Incorrect Password\". If decryption fails, the code retries once with the password re-encoded as a UTF-8 string (legacy fallback). In 30070, any failure becomes `$m4_X2`. {func 30018, 30019, 30070}\n\n④-1 Plaintext interpretation: the raw plaintext bytes are the device encryption key, wrapped as `$m6_vn.from(bytes)`. This output becomes the \"password\" input of ②-2. {func 30048}\n\n①-2 Vault load (content): 30041's argument `e` is the stored encrypted record, and `e.content` has the same `{encrypted, nonce, kdf, salt, …}` structure. Where it is stored and which caller passes it are unconfirmed. {func 30041, 30042}\n\n②-2 KDF: `t.foldAsync(o => $m4_M1(e.content, o))`. The device key from ④-1 goes through the same KDF dispatch as ②-1, with parameters taken from `e.content` (scrypt 4096/8/1/32 or pbkdf2 with the record's iterations and digest). {func 30042, 30019, 30018, 30014}\n\n③-2 Decryption: same secretbox open as ③-1 (XSalsa20-Poly1305), using `e.content.nonce` and the Poly1305 check, with the same legacy UTF-8 retry. {func 30018, 30019}\n\n④-2 Plaintext interpretation: `JSON.parse(Buffer.from(r).toString())` turns the UTF-8 bytes into a JSON object, which is returned. Which field holds the seed or mnemonic is unconfirmed. {func 30041}\n\nselect=30041\nkdf=scrypt (N=4096, r=8, p=1, dkLen=32) or PBKDF2 (record's iterations and digest), chosen by the record's `kdf` field\ncipher=XSalsa20-Poly1305 (NaCl secretbox)",
+    "prompt_sha256": "6178fcfe27f1ddcff78c9012f2bf22c5b260cf1281a934563f1914c20637e4a0",
+    "prompt_path": "6178fcfe27f1.txt",
+    "prompt_version": "v12-en"
+  },
+  "xai_provenance": {
+    "generated_by": "jelly_mcp.export_verified_flow",
+    "generated_at_utc": "2026-12-07T09:55:39.639085+00:00",
+    "fixture": false
+  },
+  "algorithm": [
+    "password   = user password",
+    "ciphertext1, salt1, nonce1, kdf1, iterations = GetValuesFromVault(CIPHERTEXT1, SALT1, NONCE1, KDF1, ITERATIONS)",
+    "key1       = PBKDF2-HMAC-SHA256(password, salt1, iterations)   if kdf1 = pbkdf2",
+    "key1       = scrypt(password, salt1, 4096, 8, 1)   if kdf1 = scrypt",
+    "plaintext1 = XSalsa20-Poly1305-Decrypt(ciphertext1, key1, nonce1)",
+    "ciphertext2, salt2, nonce2, kdf2 = GetValuesFromVault(CIPHERTEXT2, SALT2, NONCE2, KDF2)",
+    "key2       = PBKDF2-HMAC-SHA256(plaintext1, salt2, iterations)   if kdf2 = pbkdf2",
+    "key2       = scrypt(plaintext1, salt2, 4096, 8, 1)   if kdf2 = scrypt",
+    "plaintext2 = XSalsa20-Poly1305-Decrypt(ciphertext2, key2, nonce2)"
+  ],
+  "algorithm_text": "password   = user password\nciphertext1, salt1, nonce1, kdf1, iterations = GetValuesFromVault(CIPHERTEXT1, SALT1, NONCE1, KDF1, ITERATIONS)\nkey1       = PBKDF2-HMAC-SHA256(password, salt1, iterations)   if kdf1 = pbkdf2\nkey1       = scrypt(password, salt1, 4096, 8, 1)   if kdf1 = scrypt\nplaintext1 = XSalsa20-Poly1305-Decrypt(ciphertext1, key1, nonce1)\nciphertext2, salt2, nonce2, kdf2 = GetValuesFromVault(CIPHERTEXT2, SALT2, NONCE2, KDF2)\nkey2       = PBKDF2-HMAC-SHA256(plaintext1, salt2, iterations)   if kdf2 = pbkdf2\nkey2       = scrypt(plaintext1, salt2, 4096, 8, 1)   if kdf2 = scrypt\nplaintext2 = XSalsa20-Poly1305-Decrypt(ciphertext2, key2, nonce2)"
+}

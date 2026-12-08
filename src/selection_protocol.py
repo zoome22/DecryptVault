@@ -1,13 +1,5 @@
-# -*- coding: utf-8 -*-
-"""함수 선택 프로토콜(v12) — 도구가 LLM 에 주는 선택·분석 지시문.
+"""함수 선택·분석 지시문(v12). 증거 패키지(*.llm.json)의 후보 카드와 후보별 흐름을 템플릿에 끼워 넣는다.
 
-증거 패키지(*.llm.json)에서 다음만 그려 템플릿에 끼워 넣는다.
-  - 후보: 라이브러리 표시(JSON_wallet·lowlevel_library)가 없는 후보만. 표시 후보는 id 와 표시
-    이름 한 줄로만 알린다(기준상 모두 제외되므로 소스를 싣지 않는다).
-  - 후보 카드: 암호 파라미터 값(값@찾은 함수 id)과 패키지의 소스(공백 압축, 800자).
-  - 흐름: 후보마다 그 후보를 지나는 호출 경로(조상·자손), 같은 부모가 부르는 형제와 그 자손,
-    복호화 출력 체인의 함수만 남긴 흐름 함수 목록·호출 관계·소스.
-분석은 이 한 번의 호출에서 끝난다. 코드 작성 단계(code_protocol)는 선택된 흐름의 소스만 받는다.
 지갑명·정답·설치 vault 에 의존하지 않는다.
 """
 from __future__ import annotations
@@ -16,19 +8,23 @@ import collections
 import json
 import os
 import re
-from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
-# 언어 스위치: DV_LANG=en 이면 영어 지시문·고정 문구를 쓴다. 기본(미설정)은 한국어로,
-# 과거(한국어) 실행을 그대로 재현한다. 구조·규칙·후보 선정·수치는 바꾸지 않는다(번역만).
+# DV_LANG=en 이면 영어 지시문(번역만 다르다). 다른 모듈도 이 값을 읽는다.
 EN = os.environ.get("DV_LANG", "").lower() == "en"
+
+
+def L(ko: str, en: str) -> str:
+    """사용자·LLM 에 보이는 문구를 언어 설정대로 고른다."""
+    return en if EN else ko
+
 
 VERSION = "v12-en" if EN else "v12"
 
-# 라이브러리 표시(논문 3장): JSON 지갑 가져오기(JSON_wallet)·저수준 암호 라이브러리(lowlevel_library).
+# 이 라이브러리 표시가 있는 후보는 1단계에서 제외한다.
 LIB_FLAGS = ("JSON_wallet", "lowlevel_library")
 
-# 후보·흐름 함수 소스 조각 길이(코드 작성 지시문도 같은 값). 이보다 긴 후보는 모듈 전체를 감싼 함수다.
+# 이보다 긴 후보는 대개 모듈 전체를 감싼 함수다.
 SNIPPET_CHARS = 800
 
 _TEMPLATE_KO = """증거 패키지만 근거로 판단한다.
@@ -56,7 +52,7 @@ cipher=<암호·모드 또는 미확인>
 ----
 """
 
-# 영어판(DV_LANG=en). final_run_en/prompts/stage1_v12-en.txt 와 글자까지 같다.
+# final_run_en/prompts/stage1_v12-en.txt 와 글자까지 같아야 한다.
 _TEMPLATE_EN = """Base your judgment only on the evidence package.
 
 [Task] From the candidates, choose the one function that decrypts the persistent seed vault using the stored vault record and the password, and analyze its decryption flow.
@@ -84,7 +80,7 @@ cipher=<cipher and mode, or unconfirmed>
 
 TEMPLATE = _TEMPLATE_EN if EN else _TEMPLATE_KO
 
-# 지시문에 박히는 고정 문구(한/영). final_run_en/prompts/labels_en.md 대응표 그대로.
+# 영어 문구는 final_run_en/prompts/labels_en.md 대응표를 따른다.
 HDR_CANDIDATES = "## Candidates" if EN else "## 후보"
 LIB_EXCLUDE_NOTE = (
     "Excluded by library flag (JSON_wallet = external keystore import, "
@@ -104,9 +100,8 @@ def _is_library(c: dict[str, Any]) -> bool:
     return any(c.get(k) for k in LIB_FLAGS)
 
 
-# ── 패키지 읽기 공통(선택·코드 작성 지시문이 함께 쓴다) ─────────────────────────
 def num_key(x: str):
-    """함수 id 정렬 키(숫자 id 는 수 크기순, 그 밖은 뒤로)."""
+    """숫자 id 는 수 크기순, 그 밖은 뒤로."""
     return (not x.isdigit(), int(x) if x.isdigit() else 0, x)
 
 
@@ -119,7 +114,7 @@ def edges(pkg: dict[str, Any]) -> list[tuple[str, str]]:
 
 
 def callee_map(edge_list: list[tuple[str, str]], ids: set[str]) -> dict[str, list[str]]:
-    """ids 안의 호출 관계를 호출자별 피호출자 목록으로(정렬, 중복 제거)."""
+    """ids 안의 호출 관계를 호출자별 피호출자 목록으로(정렬·중복 제거)."""
     out: dict[str, list[str]] = {}
     for a, b in sorted({(a, b) for a, b in edge_list if a in ids and b in ids},
                        key=lambda e: (num_key(e[0]), num_key(e[1]))):
@@ -128,18 +123,17 @@ def callee_map(edge_list: list[tuple[str, str]], ids: set[str]) -> dict[str, lis
 
 
 def code_of(byid: dict[str, dict[str, Any]], fid: str) -> str:
-    """패키지에 실린 함수 소스(공백 압축본)를 지시문 조각 길이로."""
     return (byid.get(fid, {}).get("code") or "").strip()[:SNIPPET_CHARS]
 
 
-def _snippets(func_ids: list[str], jelly: Optional[str], src_dir: Optional[str]) -> dict[str, Optional[str]]:
-    """패키지에 소스가 없는 후보만 Jelly 위치로 소스를 뽑는다. 입력이 없거나 실패하면 None."""
+def _snippets(func_ids: list[str], jelly: str | None, src_dir: str | None) -> dict[str, str | None]:
+    """패키지에 소스가 없는 후보의 소스를 Jelly 위치로 뽑는다. 실패하면 None."""
     if not jelly or not func_ids:
         return {}
-    from jelly_subgraph_v2 import get_source, load_inputs  # type: ignore  (같은 src/)
+    from subgraph import get_source, load_inputs  # type: ignore
 
     jd, sources = load_inputs(jelly, src_dir)
-    out: dict[str, Optional[str]] = {}
+    out: dict[str, str | None] = {}
     for fid in func_ids:
         loc = jd.get("functions", {}).get(str(fid))
         try:
@@ -150,8 +144,7 @@ def _snippets(func_ids: list[str], jelly: Optional[str], src_dir: Optional[str])
 
 
 def flow_functions(c: dict[str, Any], edges: list[tuple[str, str]]) -> set[str]:
-    """후보 c 의 묶음(node_ids)에서 흐름에 드는 함수: 후보의 조상·자손, 같은 부모가 부르는
-    형제와 그 자손, 복호화 출력 체인(decrypt_output)이 가리키는 함수. 후보 자신을 포함한다."""
+    """후보 c 의 묶음에서 조상·자손, 같은 부모가 부르는 형제와 그 자손, decrypt_output 체인 함수(자신 포함)."""
     fid = str(c["decrypt_function_id"])
     group = {str(x) for x in (c.get("node_ids") or [])} | {fid}
     down: dict[str, set[str]] = collections.defaultdict(set)
@@ -178,10 +171,9 @@ def flow_functions(c: dict[str, Any], edges: list[tuple[str, str]]) -> set[str]:
     return reach({fid}, up) | reach({fid}, down) | reach(siblings, down) | chain
 
 
-def render_candidates(pkg: dict[str, Any], jelly: Optional[str] = None,
-                      src_dir: Optional[str] = None, include_libs: bool = False) -> str:
-    """라이브러리 표시가 없는 후보를 '## 후보' 절로 그리고, 표시 후보는 한 줄로 알린다.
-    include_libs=True(2단계 선택)면 라이브러리 표시 후보도 카드로 싣고 표시 이름만 괄호로 적는다."""
+def render_candidates(pkg: dict[str, Any], jelly: str | None = None,
+                      src_dir: str | None = None, include_libs: bool = False) -> str:
+    """후보 카드 절. 라이브러리 표시 후보는 한 줄로만 알리고, include_libs=True(2단계)면 카드로 싣는다."""
     cands = pkg.get("decrypt_candidates", [])
     byid = nodes_by_id(pkg)
     keep = [c for c in cands if include_libs or not _is_library(c)]
@@ -195,20 +187,12 @@ def render_candidates(pkg: dict[str, Any], jelly: Optional[str] = None,
                                  for c in libs) + "\n")
     for c in keep:
         fid = str(c["decrypt_function_id"])
-        seen, cps = set(), []
-        for x in c.get("crypto_parameters", []):
-            item = f"{x['name']}={x['value']}@{x.get('from_func')}"
-            if item not in seen:
-                seen.add(item)
-                cps.append(item)
+        cps = list(dict.fromkeys(f"{x['name']}={x['value']}@{x.get('from_func')}"
+                                 for x in c.get("crypto_parameters", [])))
         code = code_of(byid, fid) or (snips.get(fid) or "").strip()[:SNIPPET_CHARS]
-        if include_libs:
-            flag = "·".join(k for k in LIB_FLAGS if c.get(k))
-            # 순위·상태는 싣지 않는다(LLM 에 넘기는 후보 목록에 rank·완전/부분/불충분 비노출).
-            # 라이브러리 표시는 1단계 제외 줄처럼 이름만 괄호로 남긴다.
-            lines.append(f"### func {fid} ({flag})" if flag else f"### func {fid}")
-        else:
-            lines.append(f"### func {fid}")
+        # 순위·완결 상태는 선택을 유도하므로 싣지 않는다.
+        flag = "·".join(k for k in LIB_FLAGS if c.get(k)) if include_libs else ""
+        lines.append(f"### func {fid} ({flag})" if flag else f"### func {fid}")
         if cps:
             lines.append(f"{PARAMS_LABEL}{'; '.join(cps)}")
         lines.append("```js\n" + (code or NO_SOURCE_EXTRACT) + "\n```\n")
@@ -216,15 +200,14 @@ def render_candidates(pkg: dict[str, Any], jelly: Optional[str] = None,
 
 
 def candidate_flows(pkg: dict[str, Any], include_libs: bool = False) -> dict[str, set[str]]:
-    """후보마다 흐름 함수 집합(후보 자신 포함). 지시문·집계가 함께 쓴다.
-    include_libs=True(2단계 선택)면 라이브러리 표시 후보(내부 keystore 복호화기)도 포함한다."""
+    """후보 id → 흐름 함수 집합. include_libs=True(2단계)면 라이브러리 표시 후보도 포함한다."""
     el = edges(pkg)
     return {str(c["decrypt_function_id"]): flow_functions(c, el)
             for c in pkg.get("decrypt_candidates", []) if include_libs or not _is_library(c)}
 
 
 def render_flow(pkg: dict[str, Any], include_libs: bool = False) -> str:
-    """후보별 흐름 함수·호출 관계(합집합 한 번)·흐름 함수 소스(후보가 아닌 함수만 한 번씩)."""
+    """후보별 흐름 함수, 합집합의 호출 관계, 후보가 아닌 흐름 함수의 소스."""
     cand_ids = {str(c["decrypt_function_id"]) for c in pkg.get("decrypt_candidates", [])}
     byid = nodes_by_id(pkg)
     lines = [HDR_FLOW_PER]
@@ -247,36 +230,20 @@ def render_flow(pkg: dict[str, Any], include_libs: bool = False) -> str:
     return "\n".join(lines)
 
 
-def shown_functions(pkg: dict[str, Any]) -> dict[str, set[str]]:
-    """지시문에 소스가 실리는 함수(후보·흐름 함수) — 'LLM 전달 함수' 집계용."""
-    flows = candidate_flows(pkg)
-    cand = set(flows)
-    return {"candidates": cand, "flow": set().union(*flows.values()) - cand if flows else set()}
-
-
-def build_prompt(pkg: dict[str, Any], jelly: Optional[str] = None,
-                 src_dir: Optional[str] = None) -> str:
-    """v12 선택·분석 지시문 전문(증거 패키지 포함)."""
+def build_prompt(pkg: dict[str, Any], jelly: str | None = None,
+                 src_dir: str | None = None) -> str:
     return (TEMPLATE.replace("{CANDIDATES}", render_candidates(pkg, jelly, src_dir))
             .replace("{FLOW}", render_flow(pkg)))
 
 
 def build_prompt_for(pkg: dict[str, Any]) -> str:
-    """패키지 → 지시문. 소스가 빠진 후보는 패키지에 기록된 입력(inputs.jelly·src_dir)으로 채운다."""
+    """소스가 빠진 후보는 패키지에 기록된 inputs.jelly·src_dir 로 채운다."""
     inputs = pkg.get("inputs") or {}
     return build_prompt(pkg, inputs.get("jelly"), inputs.get("src_dir"))
 
 
-def build_prompt_from_file(llm_json: str) -> str:
-    return build_prompt_for(json.loads(Path(llm_json).read_text(encoding="utf-8")))
-
-
-# ── 2단계 선택(vault indirection) ────────────────────────────────────────────
-# 1단계 복호화 평문이 종결 시드가 아니라 저장소의 다른 암호화 레코드를 가리키는 포인터일 때,
-# 그 '내부 레코드'를 복호화하는 함수를 후보에서 '새로' 고르고 분석하는 지시문이다. 1단계 선택과
-# 달리 (1) 과제가 포인터가 가리킨 내부 레코드로 좁혀지고, (2) 기준이 흐름완결성이 아니라 '내부
-# 레코드 암호 스킴 일치'이며, (3) 1단계에서 라이브러리로 제외된 후보(외부 keystore 가져오기 =
-# 내부 keystore 복호화기)도 후보에 포함된다. 분석은 ⑤~⑧(1단계 ①~④에 이어지는 역할 순서)로 쓴다.
+# 2단계(vault indirection): 1단계 평문이 다른 암호화 레코드를 가리키는 포인터일 때 그 레코드의
+# 복호화 함수를 고른다. 라이브러리 표시 후보도 내부 keystore 복호화기일 수 있어 후보에 넣는다.
 VERSION_STAGE2 = "v12-stage2-en" if EN else "v12-stage2"
 
 _STAGE2_TEMPLATE_KO = """증거 패키지만 근거로 판단한다.
@@ -308,7 +275,7 @@ cipher=<암호·모드 또는 미확인>
 ----
 """
 
-# 영어판(DV_LANG=en). final_run_en/prompts/stage2_v12-stage2-en.txt 와 글자까지 같다.
+# final_run_en/prompts/stage2_v12-stage2-en.txt 와 글자까지 같아야 한다.
 _STAGE2_TEMPLATE_EN = """Base your judgment only on the evidence package.
 
 [Context] The stage-1 decrypted plaintext was not the final mnemonic but a 'pointer' to another encrypted record in storage (vault indirection). The stage-1 function has already been determined; now choose anew, from the candidates, the function that decrypts the 'inner record' the pointer refers to, and analyze it.
@@ -341,9 +308,8 @@ cipher=<cipher and mode, or unconfirmed>
 STAGE2_TEMPLATE = _STAGE2_TEMPLATE_EN if EN else _STAGE2_TEMPLATE_KO
 
 
-def _render_inner_record(referenced_records: Optional[list]) -> str:
-    """포인터가 가리킨 내부 레코드의 키·형태(값 제외)를 그린다. run_decrypt 의
-    vault_indirection.referenced_records([{key, shape}])를 그대로 넣는다. 없으면 일반형 설명."""
+def _render_inner_record(referenced_records: list | None) -> str:
+    """run_decrypt 의 vault_indirection.referenced_records([{key, shape}])를 그린다. 없으면 일반형 설명."""
     if not referenced_records:
         if EN:
             return ("(See vault_indirection.referenced_records in the stage-1 run_decrypt result. "
@@ -360,15 +326,14 @@ def _render_inner_record(referenced_records: Optional[list]) -> str:
     return "\n".join(out)
 
 
-def build_stage2_prompt(pkg: dict[str, Any], referenced_records: Optional[list] = None,
-                        jelly: Optional[str] = None, src_dir: Optional[str] = None) -> str:
-    """2단계(vault indirection) 선택·분석 지시문 전문. 라이브러리 표시 후보도 카드로 싣는다."""
+def build_stage2_prompt(pkg: dict[str, Any], referenced_records: list | None = None,
+                        jelly: str | None = None, src_dir: str | None = None) -> str:
     return (STAGE2_TEMPLATE
             .replace("{INNER_RECORD}", _render_inner_record(referenced_records))
             .replace("{CANDIDATES}", render_candidates(pkg, jelly, src_dir, include_libs=True))
             .replace("{FLOW}", render_flow(pkg, include_libs=True)))
 
 
-def build_stage2_prompt_for(pkg: dict[str, Any], referenced_records: Optional[list] = None) -> str:
+def build_stage2_prompt_for(pkg: dict[str, Any], referenced_records: list | None = None) -> str:
     inputs = pkg.get("inputs") or {}
     return build_stage2_prompt(pkg, referenced_records, inputs.get("jelly"), inputs.get("src_dir"))

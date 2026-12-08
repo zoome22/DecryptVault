@@ -1,19 +1,14 @@
-# -*- coding: utf-8 -*-
-"""흐름 재구성 지시문(r4) — 분석을 결과물(export_verified_flow)의 형식으로 옮긴다.
+"""흐름 재구성 지시문(r4). 선택·분석 응답을 export_verified_flow 의 result_json 뼈대에 옮기게 한다.
 
-분석은 선택·분석 지시문(selection_protocol.py)의 응답에서 끝난다. 이 지시문은 새 증거(함수 묶음·
-소스)를 주지 않는다. codify(복호화기 등록)가 이 지시문을 돌려준다. 지시문에는 원장의 선택·분석 응답
-원문과, 응답의 분석 줄(①~④와 {func id})로 만든 stages 초안(kind·functions·slot)이 든 뼈대가 들어간다.
-LLM 은 머리 정보·stages 서술·llm_analysis 만 채운다. wallet_key·입력 경로·복호화기 경로는
-export_verified_flow 가 채우므로 뼈대에 두지 않는다. 결과물에는 복호화 실행 결과를 담지 않는다.
-지갑명·정답·설치 vault 에 의존하지 않는다.
+새 증거는 주지 않는다. 경로 등 도구가 채우는 값은 뼈대에 두지 않는다.
 """
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
-from selection_protocol import EN  # (src) 언어 스위치 한 곳에서만 읽는다
+from selection_protocol import EN
 
 VERSION = "r4-en" if EN else "r4"
 
@@ -58,7 +53,7 @@ export_verified_flow 의 반환값에 algorithm(수식형 알고리즘)과 algor
 ```
 """
 
-# 영어판(DV_LANG=en). final_run_en/prompts/recon_r4-en.txt 와 글자까지 같다.
+# final_run_en/prompts/recon_r4-en.txt 와 글자까지 같아야 한다.
 _TEMPLATE_EN = """Flow reconstruction instruction ({VERSION})
 
 [Task] Transfer the analysis of the selected function func {FUNC} (the [Selection and analysis response] below) into the result_json of export_verified_flow. The analysis is finished; do not analyze anew. The only grounds are that response.
@@ -104,10 +99,10 @@ TEMPLATE = _TEMPLATE_EN if EN else _TEMPLATE_KO
 
 
 def skeleton(*, func_id: str, llm_json: str, stages: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """LLM 이 채울 result_json 뼈대(도구가 채우는 값은 두지 않는다)."""
+    """LLM 이 채울 result_json 뼈대."""
     return {
-        "title": ("<wallet product name> decrypt flow" if EN else "<지갑 제품 이름> decrypt flow"),
-        "context": ("<analyzed extension/script>" if EN else "<분석한 확장·스크립트>"),
+        "title": "<wallet product name> decrypt flow" if EN else "<지갑 제품 이름> decrypt flow",
+        "context": "<analyzed extension/script>" if EN else "<분석한 확장·스크립트>",
         "selected_function": str(func_id),
         "scheme": ("<one line joining the standard primitive names in stage order with →>"
                    if EN else "<단계 순서대로 표준 프리미티브 이름을 → 로 이은 한 줄>"),
@@ -118,21 +113,14 @@ def skeleton(*, func_id: str, llm_json: str, stages: list[dict[str, Any]] | None
 
 
 def stages_draft(parsed: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """선택·분석 응답의 분석 줄(selection_log.parse_stages) → stages 초안(kind·functions·slot).
-    서술(제목·subtitle·evidence)은 응답 원문을 보고 LLM 이 채운다. '없음'(none) 단계는 뺀다.
-    status 는 selection_log.parse_stages 가 'none'/'unconfirmed'/'ok' 로 정규화한 값이다(언어 공통)."""
-    out = []
-    for st in parsed or []:
-        if st.get("status") == "none":
-            continue
-        out.append({"slot": f"{st.get('slot')}" + (f"-{st.get('round')}" if st.get("round", 1) > 1 else ""),
-                    "kind": st.get("kind"), "functions": list(st.get("functions") or []),
-                    "title": "", "title_ko": "", "subtitle": "", "evidence": ""})
-    return out
+    """selection_log.parse_stages 의 단계 → stages 초안(slot·kind·functions). 'none' 단계는 뺀다."""
+    return [{"slot": f"{st.get('slot')}" + (f"-{st.get('round')}" if st.get("round", 1) > 1 else ""),
+             "kind": st.get("kind"), "functions": list(st.get("functions") or []),
+             "title": "", "title_ko": "", "subtitle": "", "evidence": ""}
+            for st in parsed or [] if st.get("status") != "none"]
 
 
 def build_prompt(*, func_id: str, skel: dict[str, Any], response: str = "") -> str:
-    """재구성 지시문: 뼈대 + 선택·분석 응답 원문."""
     return (TEMPLATE.replace("{VERSION}", VERSION)
             .replace("{FUNC}", str(func_id))
             .replace("{SKELETON}", json.dumps(skel, ensure_ascii=False, indent=2))
@@ -141,14 +129,13 @@ def build_prompt(*, func_id: str, skel: dict[str, Any], response: str = "") -> s
 
 def algorithm_gaps(lines: list[str]) -> list[str]:
     """수식형 알고리즘에서 이름이 확인되지 않아 기호로 남은 칸."""
-    import re
     text = "\n".join(lines or [])
     gaps = []
     if "KDF(" in text:
         gaps.append("KDF name unconfirmed (KDF)" if EN else "키 유도 함수 이름 미확인(KDF)")
     if " Decrypt(" in text or "= Decrypt(" in text:
         gaps.append("cipher name unconfirmed (Decrypt)" if EN else "암호 이름 미확인(Decrypt)")
-    if re.search(r"(?<![A-Za-z])MAC\(", text):  # generic MAC (keccak256·HMAC 아닌 미확인)
+    if re.search(r"(?<![A-Za-z])MAC\(", text):  # HMAC( 는 제외
         gaps.append("MAC hash name unconfirmed (MAC)" if EN else "MAC 해시 이름 미확인(MAC)")
     if "argmax" in text:
         gaps.append("key-derivation argument not found in the record or source was fixed by the "

@@ -1,4 +1,4 @@
-"""번들러(webpack 계열) 모듈 레지스트리를 거치는 호출 간선을 소스 문법으로 복원한다."""
+"""Recover call edges that go through a bundler (webpack-style) module registry, from source syntax."""
 
 import bisect
 import re
@@ -15,24 +15,26 @@ from .sources import (
     parse_func_location,
 )
 
-# 모듈 간 호출 보완. Jelly 는 번들 모듈 레지스트리(숫자·경로 ID require)를 거치는 호출을
-# 풀지 못한다. webpack 계열 출력 문법을 모듈 구간 단위로 읽어 그 간선을 복원한다.
-# 축약 이름(module·exports·require 자리)은 모듈 머리의 매개변수에서 읽는다.
+# Cross-module calls. Jelly can't follow calls through the bundle's module registry (require by
+# numeric or path ID), so we read webpack-style output per module scope and add those edges.
+# The short names for module, exports and require come from the module head's parameters.
 #
-#   모듈 머리   KEY:(m,e,r)=>{ · KEY:((m,e,r)=>{ · KEY:function(m,e,r){ · KEY:m=>{ · KEY(m,e,r){
-#               구간은 머리에 이어지는 모듈 함수의 Jelly 범위다. 모듈 밖 코드는 파일별로 한 구간.
-#   내보내기   r.d(e,{name:()=>local}) · r.d(e,"name",function(){return local})        (ESM)
-#               m.exports={name:local} · e.name=local · e.name=function(){…}
-#               Object.defineProperty(e,"name",{…get:function(){return local}})     (CommonJS)
-#               값이 alias.name 이면 그 모듈로 따라간다(재내보내기).
-#   가져오기   alias=r(KEY) · w=r.n(alias) (w() 가 모듈)
-#               모듈 밖에서는 __webpack_require__ 또는 .d/.n/.o/.r 헬퍼가 붙은 이름을 쓴다.
-#   호출       alias.name(…) · (0,alias.name)(…) · w().name(…)
-#               g().name(…)  (g 가 모듈을 돌려주는 인자 없는 함수일 때)
-#               v=new alias.Cls … v.method(…)  (v 를 만든 함수 안에서)   → webpack_instance_method
+#   module head  KEY:(m,e,r)=>{ | KEY:((m,e,r)=>{ | KEY:function(m,e,r){ | KEY:m=>{ | KEY(m,e,r){
+#                Scope is the Jelly range of the module function after the head. Code outside
+#                any module is one scope per file.
+#   exports      r.d(e,{name:()=>local}) | r.d(e,"name",function(){return local})       (ESM)
+#                m.exports={name:local} | e.name=local | e.name=function(){…}
+#                Object.defineProperty(e,"name",{…get:function(){return local}})    (CommonJS)
+#                A value of alias.name is followed into that module (re-export).
+#   imports      alias=r(KEY) | w=r.n(alias) (w() is the module)
+#                Outside modules, require is __webpack_require__ or a name with .d/.n/.o/.r helpers.
+#   calls        alias.name(…) | (0,alias.name)(…) | w().name(…)
+#                g().name(…)  (g is a no-arg function returning the module)
+#                v=new alias.Cls … v.method(…)  (inside the function that created v)  -> webpack_instance_method
 #
-# 메가라인 번들에서 같은 축약 이름이 모듈마다 다른 대상을 가리키므로 별칭·호출은 자기 구간
-# (안쪽 모듈 제외) 안에서만 푼다. 같은 KEY 의 정의가 여럿이고 고를 수 없으면 잇지 않는다.
+# In megaline bundles the same short name means different things in different modules, so aliases
+# and calls are resolved only within their own scope (inner modules excluded). If a KEY has several
+# definitions and we can't pick one, no edge.
 
 _JS_ID = r'[A-Za-z_$][\w$]*'
 _MOD_KEY = r'\d{2,7}|"[^"\\\n]{0,200}[./][^"\\\n]{0,200}"'
@@ -43,7 +45,7 @@ _MOD_HEAD_RE = re.compile(
     r'|\(\s*(?P<pc>(?:' + _JS_ID + r'\s*,\s*){0,3}' + _JS_ID + r')?\s*\)\s*\{'
     r')'
 )
-# 내보내기 값: 지역 이름(local) 또는 다른 모듈의 내보내기(alias.name)
+# export value: a local name, or another module's export (alias.name)
 _EXPORT_VALUE = r'(' + _JS_ID + r')(?:\.(' + _JS_ID + r'))?'
 _ESM_PAIR_RE = re.compile(
     r'(?:(' + _JS_ID + r')|"([^"]+)")\s*:\s*(?:\(\)\s*=>\s*' + _EXPORT_VALUE
@@ -62,7 +64,7 @@ def _norm_mod_key(raw):
 
 
 def _subtract_spans(lo, hi, holes):
-    """[lo,hi) 에서 holes(정렬된 (s,e))를 뺀 구간 목록."""
+    """[lo,hi) minus holes (sorted (s,e) pairs), as a list of spans."""
     segs, cur = [], lo
     for s, e in holes:
         if e <= cur or s >= hi:
@@ -76,7 +78,7 @@ def _subtract_spans(lo, hi, holes):
 
 
 def _finditer(pattern, text, segs, need=None):
-    """구간별 정규식 탐색. need(매치에 반드시 들어가는 고정 문자열)가 없는 구간은 건너뛴다."""
+    """finditer over each span. Spans that don't contain `need` (a literal every match includes) are skipped."""
     rx = pattern if hasattr(pattern, "finditer") else _compile_cached(pattern)
     for s, e in segs:
         if need is not None and text.find(need, s, e) < 0:
@@ -96,7 +98,7 @@ def _alt_of(names):
 
 
 def _carve_inner_modules(mods):
-    """모듈을 시작 순으로 정렬하고, 안쪽 모듈은 바깥 모듈의 구간(segs)에서 뺀다."""
+    """Sort modules by start and cut inner modules out of their parent's segs."""
     mods.sort(key=lambda d: (d["s"], -d["e"]))
     for i, d in enumerate(mods):
         holes, j = [], i + 1
@@ -107,7 +109,8 @@ def _carve_inner_modules(mods):
 
 
 def _outside_scope(fidx, text, mods):
-    """파일의 모듈 밖 구간. require 이름은 __webpack_require__ 와 .d/.n/.o/.r 헬퍼가 셋 이상 붙은 이름."""
+    """Scope for code outside any module. Require names are __webpack_require__ plus any name
+    with at least three of the .d/.n/.o/.r helpers."""
     top = []
     for d in mods:
         if not top or d["s"] >= top[-1][1]:
@@ -122,7 +125,7 @@ def _outside_scope(fidx, text, mods):
 
 
 class _CrossModuleResolver:
-    """모듈 구간·내보내기·가져오기 표를 만들고 그것으로 모듈 간 호출 간선을 잇는다."""
+    """Builds module scopes and export/import tables, then links cross-module calls."""
 
     def __init__(self, jelly, sources):
         self.functions = jelly.get("functions", {})
@@ -146,7 +149,8 @@ class _CrossModuleResolver:
 
 
     def _module_function_span(self, fidx, m):
-        """머리 안(KEY ~ 본문 '{')에서 시작하는 함수 가운데 가장 바깥 것(모듈 함수)의 구간."""
+        """Span of the outermost function starting inside the head (KEY up to the body '{'),
+        i.e. the module function."""
         best = None
         idx = self.fn_index.get(fidx)
         if idx:
@@ -174,7 +178,7 @@ class _CrossModuleResolver:
         return mods
 
     def collect_scopes(self):
-        """구간: 모듈별 구간과 파일별 모듈 밖 구간."""
+        """One scope per module, plus one per file for code outside modules."""
         for fidx, (text, _) in self.texts.items():
             mods = self._file_modules(fidx, text)
             _carve_inner_modules(mods)
@@ -195,7 +199,7 @@ class _CrossModuleResolver:
             _put_export(raw, dm.group(1), dm.group(2), dm.group(3))
 
     def _cjs_object_exports(self, sc, text, segs, M, raw):
-        """m.exports = {…} 객체 리터럴."""
+        """m.exports = {…} object literal."""
         for dm in _finditer(r'(?<![\w$.])' + re.escape(M) + r'\.exports\s*=\s*\{', text, segs,
                             need=M + ".exports"):
             ob = dm.end() - 1
@@ -205,7 +209,7 @@ class _CrossModuleResolver:
                 if not km:
                     continue
                 name = km.group(1) or km.group(2)
-                if not km.group(3):                       # {a, b} 단축 표기
+                if not km.group(3):                       # {a, b} shorthand
                     if km.group(1) and km.end() == len(piece.rstrip()):
                         raw.setdefault(name, ("local", name))
                     continue
@@ -220,7 +224,7 @@ class _CrossModuleResolver:
                         raw.setdefault(name, ("fid", fid))
 
     def _cjs_assign_exports(self, sc, text, segs, M, E, raw):
-        """e.name = … · m.exports.name = … · Object.defineProperty(e, "name", {get…})."""
+        """e.name = …, m.exports.name = …, Object.defineProperty(e, "name", {get…})."""
         for tgt in (x for x in (E, M + ".exports") if x):
             for am in _finditer(r'(?<![\w$.])' + re.escape(tgt) + r'\.(' + _JS_ID + r')\s*=\s*', text, segs,
                                 need=tgt + "."):
@@ -246,8 +250,8 @@ class _CrossModuleResolver:
         raw = {}
         if sc["key"] is not None and reqs and E:
             self._esm_exports(text, segs, reqs[0], E, raw)
-        # ESM 모듈(r.d 표가 있음)은 CommonJS 내보내기를 쓰지 않는다. 안쪽 함수의 같은 축약
-        # 이름(t.x=…)을 내보내기로 잘못 읽지 않도록 건너뛴다.
+        # ESM modules (with an r.d table) don't use CommonJS exports. Skip them so an inner
+        # function reusing the short name (t.x=…) isn't read as an export.
         is_esm = bool(raw)
         if sc["key"] is not None and M and not is_esm:
             self._cjs_object_exports(sc, text, segs, M, raw)
@@ -255,7 +259,7 @@ class _CrossModuleResolver:
         return raw
 
     def _collect_imports(self, text, segs, reqs):
-        """(aliases, interop, getters): 이름 → 모듈 KEY."""
+        """(aliases, interop, getters), each mapping name -> module KEY."""
         aliases, interop, getters = {}, {}, {}
         for R in reqs:
             for am in _finditer(r'(?<![\w$.])(' + _JS_ID + r')\s*=\s*' + re.escape(R)
@@ -281,7 +285,7 @@ class _CrossModuleResolver:
         return aliases, interop, getters
 
     def collect_tables(self):
-        """모듈별 내보내기, 구간별 가져오기."""
+        """Exports per module, imports per scope."""
         for sc in self.scopes:
             text = self.texts[sc["fidx"]][0]
             params = sc["params"]
@@ -294,7 +298,7 @@ class _CrossModuleResolver:
 
 
     def resolve_local(self, mod, name):
-        """모듈 구간 안의 선언으로 name 을 (fid, is_class) 로 푼다."""
+        """Resolve name to (fid, is_class) from a declaration inside the module scope."""
         text = self.texts[mod["fidx"]][0]
         n = re.escape(name)
         for pat, kind in (
@@ -310,7 +314,7 @@ class _CrossModuleResolver:
         return None, False
 
     def all_identical(self, defs):
-        """정의들이 본문까지 같은 복사본인가(진입점마다 공유 청크를 다시 실은 번들)."""
+        """True if all defs have identical bodies (bundles that re-ship a shared chunk per entry point)."""
         k = tuple(id(d) for d in defs)
         if k not in self._identical:
             first = self.texts[defs[0]["fidx"]][0][defs[0]["s"]:defs[0]["e"]]
@@ -318,8 +322,8 @@ class _CrossModuleResolver:
         return self._identical[k]
 
     def pick(self, key, fidx, at=None):
-        """KEY 의 정의 하나. 같은 파일, 같은 줄(메가라인 번들의 청크) 순으로 좁히고,
-        그래도 여럿이면 모두 같은 복사본일 때만 첫 것을 쓴다."""
+        """Pick one definition of KEY. Narrow to the same file, then the same line (a chunk in a
+        megaline bundle). If several remain, use the first only when they are all identical copies."""
         defs = self.by_key.get(key) or []
         cands = [d for d in defs if d["fidx"] == fidx] or defs
         if len(cands) > 1 and at is not None:
@@ -333,7 +337,7 @@ class _CrossModuleResolver:
         return None
 
     def resolve_export(self, mod, name, depth=0):
-        """(fid, is_class), 못 풀면 (None, False). 재내보내기는 4단계까지 따라간다."""
+        """(fid, is_class), or (None, False). Follows re-exports up to 4 levels."""
         k = (id(mod), name)
         if k in self._resolved:
             return self._resolved[k]
@@ -376,7 +380,7 @@ class _CrossModuleResolver:
         if not caller or str(caller) == str(callee):
             return
         row, col1 = self.rc(fidx, dot_off)
-        col0 = col1 - 1                      # get_callsite_snippet 은 0-based 열을 쓴다
+        col0 = col1 - 1                      # get_callsite_snippet uses 0-based columns
         self.edges.add((str(caller), str(callee)))
         self.records.append({
             "caller": str(caller), "callee": str(callee), "edge_type": etype, "method": method,
@@ -384,7 +388,7 @@ class _CrossModuleResolver:
         })
 
     def _scope_targets(self, sc):
-        """(종류, 이름) → 대상 모듈. 종류는 alias · interop · getter."""
+        """(kind, name) -> target module. kind is alias, interop or getter."""
         tgt = {}
         for kind, table in (("alias", sc["aliases"]), ("interop", sc["interop"]), ("getter", sc["getters"])):
             for name, key in table.items():
@@ -421,7 +425,7 @@ class _CrossModuleResolver:
                 self.add(self.enclosing(fidx, cm.start()), callee, cm.group(2), fidx, dot, "webpack_export_alias")
 
     def _scan_instance_calls(self, fidx, text, segs, tgt, alias_names):
-        """v = new alias.Cls … v.method(…) 를 v 를 만든 함수 안에서 잇는다."""
+        """Link v = new alias.Cls … v.method(…) within the function that created v."""
         new_re = re.compile(r'(?<![\w$.])(' + _JS_ID + r')\s*=\s*new\s+(' + _alt_of(alias_names)
                             + r')\.(' + _JS_ID + r')\b')
         for nm in _finditer(new_re, text, segs):
@@ -458,14 +462,14 @@ class _CrossModuleResolver:
         scopes, records = self.scopes, self.records
         n_exports = sum(len(m["raw_exports"]) for m in self.modules)
         n_aliases = sum(len(sc["aliases"]) for sc in scopes)
-        print(f"    [*] 모듈 {len(self.modules)}개, 내보내기 {n_exports}개, 가져오기 별칭 {n_aliases}개 "
-              f"(상호운용 {sum(len(sc['interop']) for sc in scopes)}, 게터 {sum(len(sc['getters']) for sc in scopes)})")
+        print(f"    [*] {len(self.modules)} modules, {n_exports} exports, {n_aliases} import aliases "
+              f"(interop {sum(len(sc['interop']) for sc in scopes)}, getters {sum(len(sc['getters']) for sc in scopes)})")
         n_inst = len({(r["caller"], r["callee"]) for r in records if r["edge_type"] == "webpack_instance_method"})
-        print(f"    [*] 모듈 간 호출 지점 {dict(self.n_sites)} → 간선 {len(self.edges)}개 (인스턴스 메서드 {n_inst}개)")
+        print(f"    [*] cross-module call sites {dict(self.n_sites)} -> {len(self.edges)} edges ({n_inst} instance methods)")
 
 
 def build_cross_module_edges(jelly, sources):
-    """번들러 모듈 간 호출을 소스 문법으로 복원한다. 반환: (edge set, records)."""
+    """Returns (edge set, records)."""
     resolver = _CrossModuleResolver(jelly, sources)
     resolver.collect_scopes()
     resolver.collect_tables()

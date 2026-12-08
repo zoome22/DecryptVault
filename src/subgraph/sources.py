@@ -1,4 +1,4 @@
-"""Jelly JSON, 소스 로딩, 위치 문자열 해석, 함수 범위 인덱스와 텍스트 헬퍼."""
+"""Jelly JSON and source loading, location strings, function range index, text helpers."""
 
 import bisect
 import contextlib
@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 def load_jelly(path):
-    print(f"[*] 젤리 JSON 로딩: {path}")
+    print(f"[*] loading Jelly JSON: {path}")
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
     print(f"    files     : {len(data.get('files', []))}")
@@ -31,21 +31,21 @@ def load_sources(src_dir, file_list):
         if candidate.exists():
             try:
                 text  = candidate.read_text(encoding="utf-8", errors="replace")
-                # Jelly 열 번호는 UTF-16 단위다. BMP 밖 문자를 두 글자로 넓혀 파이썬 오프셋과 맞춘다.
+                # Jelly columns count UTF-16 units. Widen non-BMP chars to two so Python offsets line up.
                 text  = _ASTRAL_RE.sub("��", text)
                 lines = text.splitlines()
                 is_bundle = any(len(line) > 100000 for line in lines)
                 sources[idx] = {"lines": lines, "text": text, "is_bundle": is_bundle}
                 print(f"    [ok] [{idx}] {rel_path} ({len(lines)} lines, {'BUNDLE' if is_bundle else 'normal'})")
             except Exception as e:
-                print(f"    [!!] [{idx}] {rel_path} 읽기 실패: {e}")
+                print(f"    [!!] [{idx}] {rel_path} unreadable: {e}")
         else:
-            print(f"    [--] [{idx}] {rel_path} 파일 없음")
+            print(f"    [--] [{idx}] {rel_path} missing")
     return sources
 
 
 def load_inputs(jelly_path, src_dir):
-    """Jelly JSON 과 소스를 함께 읽는다. 진행 출력은 호출측 stdout(MCP stdio)을 피해 stderr 로 보낸다."""
+    """Progress output goes to stderr so it stays off the caller's stdout (MCP stdio)."""
     with contextlib.redirect_stdout(sys.stderr):
         data = load_jelly(str(jelly_path))
         return data, load_sources(str(src_dir or "."), data.get("files", []))
@@ -82,7 +82,6 @@ def format_location(loc_str, file_list):
 
 
 def _extract_func_span(lines, loc):
-    """함수의 소스를 start_row/col ~ end_row/col 로 잘라낸다(여러 줄에 걸친 함수는 그 줄 전체)."""
     sr = loc["start_row"] - 1
     if sr < 0 or sr >= len(lines):
         return ""
@@ -140,19 +139,21 @@ def _func_source_cached(fid, jelly, sources, cache):
 
 @functools.lru_cache(maxsize=None)
 def _compile_cached(pattern):
-    """re 내부 캐시(512개)를 넘는 번들에서도 같은 패턴을 다시 컴파일하지 않게 한다."""
+    """Unbounded cache. Big bundles overflow re's internal 512-entry cache."""
     return re.compile(pattern)
 
 
 def _file_texts(sources, trailing_row):
-    """파일별 (텍스트, 줄 시작 오프셋). trailing_row 는 Jelly 가 함수 끝을 마지막 개행 뒤 행으로
-    줄 때를 위해 그 행의 시작도 넣는다."""
+    """{fidx: (text, line start offsets)}.
+
+    trailing_row adds the start of the row after the last newline, since Jelly sometimes ends a function there.
+    """
     return {fidx: ("\n".join(src["lines"]), _line_starts(src["lines"], trailing_row))
             for fidx, src in sources.items()}
 
 
 def _balanced_body(text, open_idx, limit=20000):
-    """text[open_idx] 의 '{' 와 짝이 맞는 중괄호 안쪽 문자열. 못 닫으면 None."""
+    """Body between the '{' at text[open_idx] and its matching '}'. None if unclosed within limit."""
     depth, quote, esc = 0, None, False
     end = min(len(text), open_idx + limit)
     for i in range(open_idx, end):
@@ -177,7 +178,7 @@ def _balanced_body(text, open_idx, limit=20000):
 
 
 def _split_top_level(body):
-    """객체 리터럴 안쪽을 최상위 콤마로 나눈다. (조각, 시작 오프셋) 목록."""
+    """Split on top-level commas. Returns [(piece, start offset)]."""
     out, depth, quote, esc, start = [], 0, None, False, 0
     for i, ch in enumerate(body):
         if quote:
@@ -201,8 +202,8 @@ def _split_top_level(body):
     return out
 
 
-# 감싸는 함수를 찾을 때 시작 위치 정렬 배열을 거꾸로 훑는 상한. 함수 범위는 중첩 구조라
-# 가장 안쪽 함수는 호출 지점 바로 앞에서 시작한 것들 가운데 있다.
+# Max entries to walk back through the start-sorted array when looking for an enclosing function.
+# Function ranges nest, so the innermost one starts shortly before the call site.
 _ENCLOSING_SCAN_CAP = 600
 
 
@@ -222,7 +223,7 @@ def _build_function_range_index(jelly):
                 (func["start_row"], func["start_col"],
                  func["end_row"], func["end_col"], int(fid), str(fid))
             )
-    # 한 줄짜리 번들은 함수 수만 개가 한 행 버킷에 몰리므로 bisect 용 키 배열을 둔다.
+    # Single-line bundles put tens of thousands of functions in one row bucket, hence the bisect keys.
     by_file_row_sorted = {}
     for key, items in by_file_row.items():
         items.sort(key=lambda it: it[0])
@@ -236,7 +237,7 @@ def _build_function_range_index(jelly):
 
 
 def _find_enclosing_function(call_loc, jelly, range_index=None):
-    """Jelly 위치 call_loc 를 감싸는 가장 작은 함수의 id."""
+    """id of the smallest function containing call_loc."""
     call = parse_func_location(call_loc)
     if not call:
         return None
@@ -248,7 +249,7 @@ def _find_enclosing_function(call_loc, jelly, range_index=None):
     row_entry = by_file_row.get((call["file_idx"], call["start_row"]))
     if row_entry:
         cols, items = row_entry
-        # 한 줄짜리 함수는 같은 행에서 끝나는 호출만 감쌀 수 있다
+        # A single-line function can only contain calls that end on the same row
         if call["end_row"] <= call["start_row"]:
             i = bisect.bisect_right(cols, call["start_col"]) - 1
             scanned = 0
@@ -275,10 +276,10 @@ def _find_enclosing_function(call_loc, jelly, range_index=None):
     return min(candidates)[3] if candidates else None
 
 
-# minify 단문자 변수는 파일 전체에서 유일하지 않지만, Jelly 함수 범위로 스코프 체인을
-# 복원하면 가장 가까운 스코프의 선언으로 풀 수 있다.
+# Minified one-letter names aren't unique per file, but rebuilding the scope chain from Jelly's
+# function ranges lets us resolve them to the nearest scope's declaration.
 def _containing_functions(target_loc_str, range_index, exclude_fid=None, cap=12):
-    """target_loc_str 를 감싸는 함수들을 안쪽부터(렉시컬 스코프 체인 순서) 돌려준다."""
+    """Function ids containing target_loc_str, innermost first (lexical scope chain order)."""
     call = parse_func_location(target_loc_str)
     if not call:
         return []
@@ -319,8 +320,10 @@ def _containing_functions(target_loc_str, range_index, exclude_fid=None, cap=12)
 
 
 def _span_offset_to_loc(aloc, span_text, offset, nl_positions=None):
-    """함수 span 안의 offset 을 파일 기준 길이 0 loc_str 로 바꾼다(_extract_func_span 규약, 1-based 열).
-    nl_positions(span_text 의 개행 위치)를 주면 거대 span 에서 bisect 로 찾는다."""
+    """Map an offset in a function span to a zero-length file loc_str (_extract_func_span layout, 1-based cols).
+
+    Pass nl_positions (newline offsets in span_text) to bisect instead of counting on huge spans.
+    """
     if nl_positions is None:
         before = span_text[:offset]
         nl = before.count("\n")
@@ -338,7 +341,7 @@ def _span_offset_to_loc(aloc, span_text, offset, nl_positions=None):
 
 
 def _function_start_index(jelly):
-    """파일별 함수 시작 위치 인덱스: fidx → (keys[(row,col)], items[(row,col,erow,ecol,fid)])."""
+    """Per-file function start index: fidx -> (keys[(row,col)], items[(row,col,erow,ecol,fid)])."""
     per = defaultdict(list)
     for fid, loc_str in jelly.get("functions", {}).items():
         loc = parse_func_location(loc_str)
@@ -352,11 +355,11 @@ def _function_start_index(jelly):
     return out
 
 
-_FUNC_START_TOL = 7   # 선언 위치와 Jelly 함수 시작 열의 허용 차("async " 접두 등)
+_FUNC_START_TOL = 7   # allowed gap between declaration and Jelly's function start column ("async " etc.)
 
 
 def _position_helpers(texts, jelly, range_index, fn_index):
-    """파일 오프셋 ↔ (row, col) 변환과 함수 조회. 모듈, 콜백, DI 간선 복원이 같이 쓴다."""
+    """Offset <-> (row, col) conversion and function lookup, shared by module, callback and DI edge recovery."""
     def rc(fidx, off):
         starts = texts[fidx][1]
         r = bisect.bisect_right(starts, off) - 1

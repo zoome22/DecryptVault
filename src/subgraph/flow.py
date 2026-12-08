@@ -1,4 +1,4 @@
-"""복호화 후보별 흐름 요약: 역할 충족, 암호 파라미터, 라이브러리 표시."""
+"""Per-candidate flow summary: role coverage, crypto parameters, library flags."""
 
 import os
 import re
@@ -20,11 +20,11 @@ from .roles import DECRYPT_PRIMS
 from .sources import _build_function_range_index, format_location, get_source
 from .trace import _IDENT_RE
 
-# DV_LANG=en 이면 decrypt_output 체인 설명만 영어로 쓴다. 기본은 한국어.
-_DV_EN = os.environ.get("DV_LANG", "").lower() == "en"
+# Only the decrypt_output chain text depends on the language; DV_LANG=ko gives Korean.
+_DV_EN = os.environ.get("DV_LANG", "en").lower() != "ko"
 
 
-# traced 인자에서 vault 컨테이너의 출처 식을 찾는다(플랫폼 API, 직렬화 형식).
+# where the vault container comes from in traced args (platform API, serialization format)
 _VAULT_SOURCE_PATS = [
     (re.compile(r'storage\.(?:local|session|sync)\.(?:get|getItem)\([^)]{0,60}\)'), "browser-storage"),
     (re.compile(r'JSON\.parse\([^)]{0,40}\)'), "parsed-json"),
@@ -32,7 +32,7 @@ _VAULT_SOURCE_PATS = [
 
 
 def _cipher_mode(name):
-    """cipher 이름을 운용 방식(모드) 하나로 정규화한다. 키 길이 차이(aes-128/256)는 같은 모드로 본다."""
+    """Normalize a cipher name to its mode. Key size is ignored (aes-128 and aes-256 are the same mode)."""
     n = str(name).lower()
     if "xsalsa" in n or "secretbox" in n:
         return "xsalsa20-poly1305"
@@ -42,18 +42,18 @@ def _cipher_mode(name):
     return m.group(1) if m else n
 
 
-# 한 후보에서 서로 다른 모드가 이만큼 보이면 범용 라이브러리(lowlevel_library)로 본다.
-# vault 레코드는 cipher 를 하나로 정하므로(V3 keystore 의 crypto.cipher, browser-passworder 의 AES-GCM)
-# 여러 모드를 다루는 코드는 모드 디스패치 테이블이다.
+# A candidate with at least this many distinct modes is a generic library (lowlevel_library).
+# A vault record fixes one cipher (crypto.cipher in a V3 keystore, AES-GCM in browser-passworder),
+# so code handling several modes is a mode dispatch table.
 CIPHER_CATALOG_MIN_MODES = 2
 
 
-# V3 keystore 필드 경로. 번들마다 슬래시, 점 표기가 달라 둘 다 받는다.
+# V3 keystore field paths. Bundles use either slash or dot notation.
 _KS_FIELD_RE = re.compile(r'(?:^|[^\w])crypto[/.](?:ciphertext|cipherparams|cipher|kdfparams|kdf|mac)')
 
 
 def extract_vault_source(traced):
-    """노드 traced({arg: [producer...]}) 에서 vault 컨테이너 출처 식 (label, 식) 목록을 뽑는다."""
+    """[(label, expr)] vault source expressions found in a node's traced ({arg: [producer...]})."""
     out = []
     seen = set()
     for prods in (traced or {}).values():
@@ -96,7 +96,7 @@ LLM_EVIDENCE_PATTERNS = {
 
 
 def collect_evidence(source, max_hits_per_group=6):
-    """소스에 보이는 LLM_EVIDENCE_PATTERNS 키워드. 소문자 키워드는 대소문자를 가리지 않는다."""
+    """LLM_EVIDENCE_PATTERNS keywords present in source. All-lowercase keywords match case-insensitively."""
     source = source or ""
     evidence = {}
     lower_source = source.lower()
@@ -108,7 +108,6 @@ def collect_evidence(source, max_hits_per_group=6):
 
 
 def build_flow_story(storage_nodes, key_nodes, decrypt_nodes, roles):
-    """찾은 역할로 흐름 힌트 문장을 만든다."""
     role_values = set(roles.values())
     story = []
     if storage_nodes:
@@ -124,17 +123,18 @@ def build_flow_story(storage_nodes, key_nodes, decrypt_nodes, roles):
     return story
 
 
-# 경계 래퍼: 본문이 `return a.b.c(받은 인자 그대로)` 뿐인 함수. 구현이 번들 밖(WASM, 런타임 API)이면
-# 실제 API 이름은 이 마지막 JS 프레임에만 보인다.
+# Boundary wrapper: a function whose body is just `return a.b.c(<its own args, unchanged>)`. When the
+# implementation lives outside the bundle (WASM, runtime API), this last JS frame is the only place
+# the real API name shows up.
 _FWD_WRAPPER_RE = re.compile(
     r'\s*(?:static\s+)?(?:async\s+)?(?:function\b\s*\*?\s*)?(?:' + r'[A-Za-z_$][\w$]*' + r')?\s*'
     r'\(([^()]*)\)\s*\{\s*return\s+'
     r'((?:this\.)?[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)\(([^()]*)\)\s*;?\s*\}')
-_FWD_TRAIL_TOL = 2   # get_source 가 함수 끝 뒤 글자를 하나 더 붙여 줄 때가 있어 허용하는 꼬리 길이
+_FWD_TRAIL_TOL = 2   # get_source sometimes includes a char past the function end
 
 
 def forwarding_wrapper_target(src):
-    """src 가 경계 래퍼면 호출 대상 식, 아니면 None."""
+    """The forwarded call target if src is a boundary wrapper, else None."""
     m = _FWD_WRAPPER_RE.match(src or "")
     if not m or len((src or "").rstrip()) - m.end() > _FWD_TRAIL_TOL:
         return None
@@ -146,7 +146,6 @@ def forwarding_wrapper_target(src):
 
 
 def _operation_features(src):
-    """언어, API 수준의 동작 특징."""
     lower = src.lower()
     storage_context = any(token in lower for token in (
         "storage", "indexeddb", "localstorage", "sessionstorage", "vault"
@@ -202,8 +201,8 @@ def _operation_features(src):
 
 
 def _library_flags(crypto_parameters):
-    """(JSON_wallet, lowlevel_library). 표시만 하고 후보와 순서는 그대로 둔다.
-    V3 keystore 필드를 읽는 코드는 외부 keystore 파일 가져오기 코덱이다(설치 vault 아님)."""
+    """(JSON_wallet, lowlevel_library). Flags only; candidates and their order are unchanged.
+    Code reading V3 keystore fields is an import codec for external keystore files, not the installed vault."""
     json_wallet = any(
         _KS_FIELD_RE.search(str(cp.get("value", ""))) for cp in crypto_parameters
     )
@@ -220,7 +219,7 @@ def _id_pair_key(edge):
 
 
 class _FlowContext:
-    """build_flow_summary 의 공유 상태: 서브그래프 인접 목록과 노드별 캐시."""
+    """Shared state for build_flow_summary: subgraph adjacency and per-node caches."""
 
     def __init__(self, target_funcs, nodes, edges, roles, jelly, sources, param_map, callee_of_full):
         self.target_funcs = target_funcs
@@ -231,7 +230,7 @@ class _FlowContext:
         self.node_set = set(nodes)
         self.adjacency = defaultdict(list)
         self.directed_edges = set(edges)
-        # 집합 순회 순서는 해시 시드에 따라 바뀌므로 id 순으로 인접 목록을 만들어 경로 선택을 고정한다.
+        # set order depends on the hash seed; build adjacency in id order so path choice is stable.
         for caller, callee in sorted(edges, key=_id_pair_key):
             self.adjacency[caller].append(callee)
             self.adjacency[callee].append(caller)
@@ -240,7 +239,7 @@ class _FlowContext:
         self._op_features_cache = {}
         self._freevar_range_index = _build_function_range_index(jelly)
         self._freevar_cache = {}
-        self._node_params_cache = {}   # 같은 노드가 여러 후보에 나온다
+        self._node_params_cache = {}   # a node can appear in several candidates
         self._chain_cache = {}
         self._all_chains = None
         self._full_callees = callee_of_full or {}
@@ -288,7 +287,7 @@ class _FlowContext:
             return cached
         jelly, sources = self.jelly, self.sources
         src = self.source_of(fid)
-        # 거대 모듈 래퍼에서는 한 글자 속성 등이 파라미터로 잘못 잡혀 일부 추출을 건너뛴다
+        # in huge module wrappers one-letter props etc. get misread as params, so skip some extractors
         huge = len(src) > _MAX_RECIPE_SOURCE_LEN
         items = []
         if not huge:
@@ -337,8 +336,8 @@ class _FlowContext:
         return []
 
     def nearest_path(self, starts, target, max_len=7):
-        """starts 중 하나에서 target 까지 호출 방향으로 가는 가장 짧은 경로(max_len 이하).
-        방향을 무시하면 공유 래퍼를 거쳐 무관한 암호 코드가 한 흐름으로 묶인다."""
+        """Shortest call-direction path from any of starts to target, at most max_len nodes.
+        Ignoring direction would join unrelated crypto code through shared wrappers."""
         best = []
         for start in starts:
             candidate = self._directed_path(start, target)
@@ -349,7 +348,8 @@ class _FlowContext:
         return best
 
     def delegation_paths(self, start):
-        """start 에서 호출 방향으로 DELEGATION_MAX_HOPS 홉 안의 저장소, KDF, 복호화 노드까지 가장 짧은 경로들."""
+        """Shortest call-direction paths from start to storage, KDF and decrypt nodes within
+        DELEGATION_MAX_HOPS hops."""
         prev = {start: None}
         frontier = [start]
         out = []
@@ -372,7 +372,8 @@ class _FlowContext:
         return out
 
     def dataflow_closure(self, base_nodes, max_rounds=2):
-        """후보를 서브그래프 안에서 넓힌다: 인자 값의 생산자와, 같은 호출자가 부르는 암호 관련 형제."""
+        """Grow the candidate within the subgraph: producers of argument values, and crypto-related
+        siblings called by the same caller."""
         closure = set(base_nodes)
         for _ in range(max_rounds):
             added = set()
@@ -396,7 +397,7 @@ class _FlowContext:
         return closure
 
     def all_chains(self):
-        """서브그래프의 복호화 노드별 키 체인 [(변수, 호출 이름, 경로)]. 한 번만 계산한다."""
+        """Key chains per decrypt node in the subgraph, [(var, call name, path)]. Computed once."""
         if self._all_chains is None:
             self._all_chains = {}
             decrypts = (x for x, r in self.roles.items() if r == "decrypt" and x in self.node_set)
@@ -407,7 +408,7 @@ class _FlowContext:
         return self._all_chains
 
     def boundary_wrappers(self, base_nodes):
-        """base_nodes 가 부르는 경계 래퍼 가운데 전체 호출 그래프에서 피호출자가 없는 것."""
+        """Boundary wrappers called by base_nodes that have no callees in the full call graph."""
         out = set()
         for fid in sorted(base_nodes, key=int):
             for callee in self.adjacency.get(fid, []):
@@ -433,9 +434,9 @@ class _FlowContext:
         }
 
     def recipe_parameters(self, candidate_nodes):
-        """후보 노드들의 암호 파라미터를 (name, provenance, value) 마다 하나씩 모은다."""
+        """Crypto params of the candidate nodes, one per (name, provenance, value)."""
         found = {}
-        # 처음 나온 노드가 from_func 가 되므로 id 순으로 돈다
+        # first node seen becomes from_func, so go in id order
         for fid in sorted(candidate_nodes, key=int):
             for name, prov, val, ff in self.extract_node_crypto_params(fid):
                 found.setdefault((name, prov, str(val)),
@@ -444,11 +445,11 @@ class _FlowContext:
         return sorted(found.values(), key=lambda p: (p["provenance"], p["name"]))
 
     def _gather_candidate(self, decrypt_fid):
-        """복호화 노드 주변의 생산자, 소비자 경로를 모은다. (노드 집합, 경로, 키 체인 기록)."""
+        """Producer and consumer paths around a decrypt node. Returns (node set, paths, key chain records)."""
         candidate_nodes = {decrypt_fid}
         paths = []
 
-        # 직접 호출자는 범용 암호 함수에 넘기는 실제 인자를 가진다
+        # direct callers hold the real args passed to a generic crypto function
         direct_callers = sorted(
             (fid for fid in self.adjacency.get(decrypt_fid, []) if (fid, decrypt_fid) in self.directed_edges),
             key=int,
@@ -462,12 +463,12 @@ class _FlowContext:
             paths.append(storage_path)
             candidate_nodes.update(storage_path)
 
-        # 콜백, 래퍼로 저장소 읽기, KDF, 복호화를 맡기는 경우
+        # storage read, KDF or decrypt delegated through callbacks or wrappers
         for path in self.delegation_paths(decrypt_fid):
             paths.append(path)
             candidate_nodes.update(path)
 
-        # 다단계 vault: 앞 단계 복호화의 평문을 이 단계의 키로 쓴다
+        # multi-stage vault: plaintext from an earlier decrypt is this stage's key
         chain_recs = [(decrypt_fid, var, name, path)
                       for var, name, path in self.all_chains().get(decrypt_fid, [])]
         for f, _, _, path in chain_recs:
@@ -486,7 +487,7 @@ class _FlowContext:
         return candidate_edge_set
 
     def _crypto_parameters(self, core_nodes, chain_recs):
-        """레시피 파라미터에 vault 출처 식과 키 체인(decrypt_output) 기록을 덧붙인다."""
+        """Recipe params plus vault_source expressions and key chain (decrypt_output) records."""
         crypto_parameters = self.recipe_parameters(core_nodes)
         vs_seen = set()
         for fid in sorted(core_nodes, key=int):
@@ -510,18 +511,18 @@ class _FlowContext:
         return crypto_parameters
 
     def build_decrypt_candidate(self, decrypt_fid, index):
-        """복호화 노드 하나를 둘러싼 생산자, 소비자를 모아 후보를 만든다."""
+        """Candidate built from the producers and consumers around one decrypt node."""
         candidate_nodes, paths, chain_recs = self._gather_candidate(decrypt_fid)
         candidate_nodes = self.dataflow_closure(candidate_nodes)
 
-        # 경계 래퍼는 증거로만 싣는다. 역할, 파라미터, 순위는 래퍼를 빼고 계산한다.
+        # boundary wrappers are evidence only; roles, params and rank are computed without them.
         core_nodes = set(candidate_nodes)
         candidate_nodes = core_nodes | self.boundary_wrappers(core_nodes)
         candidate_edge_set = self._candidate_edges(paths, candidate_nodes)
 
         coverage = self.candidate_roles(core_nodes)
         missing = [name for name, present in coverage.items() if not present]
-        # 제시 순서에만 쓴다
+        # only used for presentation order
         evidence_score = sum(map(bool, coverage.values()))
         crypto_parameters = self._crypto_parameters(core_nodes, chain_recs)
         status = "COMPLETE" if not missing else ("PARTIAL" if coverage["decryption"] else "INSUFFICIENT")
@@ -550,8 +551,8 @@ class _FlowContext:
         }
 
     def ranked_candidates(self, decrypt_nodes):
-        """복호화 노드별 후보. rank 는 제시 순서일 뿐이다: 역할 충족 수, 짧은 함수, id 순.
-        라이브러리 표시는 쓰지 않는다."""
+        """One candidate per decrypt node. rank is only presentation order: roles covered, then
+        shorter function, then id. Library flags are not used."""
         decrypt_candidates = [
             self.build_decrypt_candidate(fid, index)
             for index, fid in enumerate(decrypt_nodes, 1)
@@ -569,7 +570,7 @@ class _FlowContext:
 
 
 def build_flow_summary(target_funcs, nodes, edges, roles, jelly, sources, param_map=None, callee_of_full=None):
-    """복호화 노드마다 후보를 만들고 데이터 흐름 역할의 충족 여부와 파라미터 증거를 붙인다."""
+    """One candidate per decrypt node, with data flow role coverage and parameter evidence."""
     ctx = _FlowContext(target_funcs, nodes, edges, roles, jelly, sources, param_map or {}, callee_of_full)
     node_set = ctx.node_set
 

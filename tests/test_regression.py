@@ -1,11 +1,11 @@
-"""리팩터링 회귀 테스트: tests/golden 의 해시와 현재 출력이 같아야 한다.
+"""Refactoring regression test: current output must match the hashes in tests/golden.
 
-기준값 갱신(출력을 의도적으로 바꿨을 때만):
-    python tests/snapshot.py prompts > tests/golden/prompts_ko.json
-    DV_LANG=en python tests/snapshot.py prompts > tests/golden/prompts_en.json
+Regenerate goldens, only after an intended output change:
+    DV_LANG=ko python tests/snapshot.py prompts > tests/golden/prompts_ko.json
+    python tests/snapshot.py prompts > tests/golden/prompts_en.json
     python tests/snapshot.py render > tests/golden/render.json
     python tests/snapshot.py engine > tests/golden/engine.json
-엔진은 기본으로 trust 만 돌린다. 전체는 DV_FULL_ENGINE=1.
+The engine test runs only trust by default. Set DV_FULL_ENGINE=1 for all wallets.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 GOLDEN = ROOT / "tests" / "golden"
-needs_jelly = pytest.mark.skipif(not (ROOT / "jelly" / "trust").is_dir(), reason="jelly/ 없음 (jelly.7z)")
+needs_jelly = pytest.mark.skipif(not (ROOT / "jelly" / "trust").is_dir(), reason="needs jelly/ (jelly.7z)")
 
 
 def _snapshot(*args: str, lang: str | None = None) -> dict:
@@ -44,7 +44,7 @@ def _compare(actual: dict, golden_file: str, only: set[str] | None = None) -> No
 
 @pytest.mark.parametrize("lang", ["ko", "en"])
 def test_prompts(lang):
-    _compare(_snapshot("prompts", lang=None if lang == "ko" else lang), f"prompts_{lang}.json")
+    _compare(_snapshot("prompts", lang=lang), f"prompts_{lang}.json")
 
 
 @needs_jelly

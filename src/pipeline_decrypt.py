@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""등록된 복호화기를 이 PC 에 설치된 vault 로 실행한다.
+"""Run a registered decryptor against a vault installed on this PC.
 
-평문은 반환값이나 로그에 담지 않고 SHA-256 앞 12자리 지문으로만 보고한다.
-비밀번호는 저장하지 않고, 복호화기의 stdout 은 삼킨다.
+Plaintext never goes into return values or logs; only a 12-char SHA-256 prefix is reported.
+Passwords are not stored, and decryptor stdout is swallowed.
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ WALLETS = tuple(_wp.EXT_IDS)
 
 
 def _h(x) -> str | None:
-    """SHA-256 앞 12자리."""
+    """First 12 hex chars of SHA-256."""
     if x is None:
         return None
     if isinstance(x, str):
@@ -46,7 +46,8 @@ def _h(x) -> str | None:
 
 
 def _quiet(fn, *a, **k):
-    """stdout 을 삼키고 실행. 실패하면 (None, 예외 클래스 이름) — 메시지는 값이 섞일 수 있어 내지 않는다."""
+    """Run with stdout swallowed. On failure returns (None, exception class name); the message is
+    dropped because it may contain values."""
     buf = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
@@ -57,7 +58,7 @@ def _quiet(fn, *a, **k):
 
 
 def _render_plaintext(pt) -> str:
-    """평문을 읽기 좋게(니모닉을 맨 위에)."""
+    """Format plaintext for reading, mnemonics first."""
     try:
         obj = _vi.as_object(pt)
         phrases = _vi.mnemonic_phrases(obj)
@@ -78,14 +79,14 @@ def _render_plaintext(pt) -> str:
 
 
 def _per_wallet_path(reveal_file: str, wallet: str, run_suffix: str = "") -> str:
-    """output.txt → output.<지갑><run_suffix>.txt"""
+    """output.txt → output.<wallet><run_suffix>.txt"""
     safe = re.sub(r"[^0-9A-Za-z._-]+", "_", (wallet or "wallet").strip()) or "wallet"
     root, ext = os.path.splitext(reveal_file)
     return f"{root}.{safe}{run_suffix}{ext}" if ext else f"{reveal_file}.{safe}{run_suffix}"
 
 
 def _emit_plaintext(wallet: str, pt, reveal_file: str, print_plain: bool, run_suffix: str = "") -> str | None:
-    """평문을 파일, 터미널로만 내보내고 저장 경로를 돌려준다. print_plain 은 CLI 직접 실행 전용."""
+    """Write plaintext to file and/or terminal only; return the file path. print_plain is for direct CLI use."""
     text = _render_plaintext(pt)
     revealed_to = None
     if reveal_file:
@@ -97,7 +98,7 @@ def _emit_plaintext(wallet: str, pt, reveal_file: str, print_plain: bool, run_su
             fh.write(text if text.endswith("\n") else text + "\n")
         revealed_to = rp
     if print_plain:
-        real = sys.__stdout__  # _quiet 의 redirect 를 우회
+        real = sys.__stdout__  # bypass _quiet's redirect
         real.write(f"\n===== 복호화 평문 — {wallet} (이 PC 사용자 전용) =====\n")
         real.write(text + "\n")
         real.write("=" * 52 + "\n")
@@ -113,15 +114,15 @@ def check_installed() -> dict:
 
 
 def storage_shape(target: str) -> dict:
-    """확장(지갑 이름 또는 확장 ID) 저장소의 키와 형식(값 없음)."""
+    """Storage keys and value formats, no values. target is a wallet name or extension ID."""
     st, err = _quiet(_wp.storage_record, target)
     return _wp.shape(st) if st is not None else {"error": err}
 
 
 def _make_attempt(target: str, decryptor_path: str, extractor_path: str = ""):
-    """vault 읽기와 복호화기 적재를 한 번만 하고 (attempt(pw), 오류) 를 돌려준다.
+    """Read the vault and load the decryptor once; return (attempt(pw), error).
 
-    record 는 extractor_path 가 있으면 추출기 출력, 없으면 저장소 전체다.
+    record is the extractor output if extractor_path is set, else the whole storage.
     """
     if not decryptor_path:
         return None, {"stage": "load", "error_type": None,
@@ -168,14 +169,15 @@ def _failure_groups(failures: list) -> list:
     return [{**json.loads(k), "count": n} for k, n in counts.most_common(_MAX_FAILURE_KINDS)]
 
 
-# 'N. 비밀번호' / 'N) 비밀번호' / 'N: 비밀번호'
+# 'N. password' / 'N) password' / 'N: password'
 _LABEL_RE = re.compile(r"^\s*(\d+)\s*[.)\]:]\s+(.*\S)\s*$")
 
 
 def _candidates(password, passwords, password_file) -> list:
-    """(비밀번호, 라벨) 목록. 중복은 먼저 나온 것만.
+    """(password, label) pairs; on duplicates the first wins.
 
-    비밀번호 값은 반환하지 않으므로, 사용자는 라벨(번호 양식의 N 또는 줄 번호)로 맞은 줄을 찾는다.
+    Passwords are never returned, so the label (N from a numbered line, or the line number) is how
+    the user finds the one that matched.
     """
     out: list = []
     seen: set[str] = set()
@@ -210,7 +212,7 @@ def _candidates(password, passwords, password_file) -> list:
 
 
 def _precheck(wallet: str, ext_id: str) -> dict | None:
-    """지원 지갑, 설치 여부 확인. 막히면 결과 dict, 통과면 None."""
+    """Check the wallet is supported and installed. Result dict if blocked, None if OK."""
     if not ext_id and wallet not in WALLETS:
         return {"wallet": wallet, "error": _L(
             f"지원 지갑 아님. {list(WALLETS)} 중 하나. (임의 확장은 ext_id 로 준다)",
@@ -228,8 +230,8 @@ def _precheck(wallet: str, ext_id: str) -> dict | None:
 
 
 def _classify_plaintext(pt, target: str):
-    """(니모닉, 인디렉션, 사용자 확인 필요). 니모닉이 보여야 종결이다.
-    아니면 포인터를 따라가고, 가리킬 것도 없으면 사용자에게 묻는다."""
+    """(mnemonic, indirection, need_review). Only a mnemonic ends the run.
+    Otherwise follow the pointer; if there is none, ask the user."""
     mnem = indirection = None
     need_review = False
     try:
@@ -287,7 +289,7 @@ def _success_result(wallet: str, target: str, pt, label, tried: int, total: int,
         "plaintext_sha256_12": _h(pt),
         "candidates_total": total,
         "tried": tried,
-        # 비밀번호 값 대신 라벨만 돌려준다(LLM 에 새지 않게).
+        # Label only, so the password never reaches the LLM.
         "matched_label": label,
         "note": _success_note(mnem, indirection),
     }
@@ -335,7 +337,7 @@ def _no_match_result(wallet: str, tried: int, total: int, failures: list) -> dic
 def run(wallet: str, password: str = "", passwords=None, password_file: str = "",
         reveal_file: str = "", print_plain: bool = False, decryptor_path: str = "",
         extractor_path: str = "", ext_id: str = "", reveal_suffix: str = "") -> dict:
-    """설치 vault 에 비밀번호 후보를 차례로 시도하고 성공 여부, 지문, 저장 경로만 반환한다."""
+    """Try each password candidate on the installed vault. Returns success, fingerprint and file path only."""
     wallet = (wallet or "").strip().lower()
     blocked = _precheck(wallet, ext_id)
     if blocked is not None:
@@ -374,24 +376,24 @@ def run(wallet: str, password: str = "", passwords=None, password_file: str = ""
 
 
 if __name__ == "__main__":
-    # 인자 없이 실행하면 설치 여부만 본다. --print 는 평문을 화면에 띄우므로 사람이 직접 실행할 때만 쓴다.
+    # No args: only check what is installed. --print shows plaintext on screen; manual runs only.
     import argparse
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    ap = argparse.ArgumentParser(description="설치된 지갑 vault 복호화 (평문은 파일/터미널로만 내보냄)")
+    ap = argparse.ArgumentParser(description="Decrypt an installed wallet vault (plaintext goes to a file or this terminal only)")
     ap.add_argument("wallet", nargs="?", help="metamask|rabby|coinbase|phantom|trust")
-    ap.add_argument("password", nargs="?", default="", help="단일 비밀번호")
-    ap.add_argument("--file", "-f", dest="password_file", default="", help="후보 비밀번호 파일(한 줄당 하나)")
+    ap.add_argument("password", nargs="?", default="", help="a single password")
+    ap.add_argument("--file", "-f", dest="password_file", default="", help="password candidates, one per line")
     ap.add_argument("--reveal", dest="reveal_file", default=os.path.join(_ROOT, "secrets", "output.txt"),
-                    help="복호화 평문 저장 경로(기본 secrets/output.txt, 지갑별로 output.<지갑>.txt)")
+                    help="plaintext output (default secrets/output.txt, written as output.<wallet>.txt)")
     ap.add_argument("--no-reveal", dest="no_reveal", action="store_true",
-                    help="복호화 평문을 파일로 저장하지 않음")
-    ap.add_argument("--print", dest="print_plain", action="store_true", help="평문을 이 터미널에 직접 출력")
+                    help="do not write the plaintext")
+    ap.add_argument("--print", dest="print_plain", action="store_true", help="print the plaintext in this terminal")
     ap.add_argument("--decryptor-file", dest="decryptor_file", default="",
-                    help="codify 가 등록한 생성 복호화기 .py 경로(codify 의 generated_path). 복호화에 필수")
+                    help="generated decryptor .py registered by codify (its generated_path); required")
     ap.add_argument("--extractor-file", dest="extractor_file", default="",
-                    help="범용 추출: LLM 이 토대(extractorlib)로 짠 생성 추출기 .py 경로")
+                    help="generated extractor .py written with extractorlib")
     ap.add_argument("--ext-id", dest="ext_id", default="",
-                    help="임의 확장 ID(확장 ID 를 아는 5종이 아닐 때). wallet 자리엔 라벨을 준다")
+                    help="extension ID for other extensions; wallet is then just a label")
     args = ap.parse_args()
 
     if not args.wallet:

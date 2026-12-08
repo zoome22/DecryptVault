@@ -1,6 +1,6 @@
-"""Chrome 확장 storage.local / IndexedDB 용 최소 LevelDB 리더(.ldb SSTable + .log WriteBatch).
+"""Minimal LevelDB reader for Chrome extension storage.local and IndexedDB (.ldb SSTables, .log WriteBatches).
 
-압축 블록을 풀려면 cramjam 이 필요하다.
+Compressed blocks need cramjam.
 """
 
 import glob
@@ -30,7 +30,7 @@ def _varint(b, i):
 def _decompress(data: bytes, comp: int) -> bytes:
     if comp == 0:
         return data
-    if comp == 1:  # raw snappy(프레이밍 없음)
+    if comp == 1:  # raw snappy, no framing
         return bytes(cramjam.snappy.decompress_raw(data))
     if comp == 2:
         return bytes(cramjam.zstd.decompress(data))
@@ -40,7 +40,7 @@ def _decompress(data: bytes, comp: int) -> bytes:
 
 
 def _parse_block(block: bytes):
-    """SSTable 데이터/인덱스 블록 → [(key, value)] (prefix 압축 복원)."""
+    """SSTable data or index block to [(key, value)], with prefix compression undone."""
     n = len(block)
     if n < 4:
         return []
@@ -99,7 +99,7 @@ def read_sstable(path):
                 out.extend(_parse_block(read_block(off, sz)))
             except Exception:
                 continue
-    # internal key 끝의 8바이트(seq/type)를 떼어 user key 만 남긴다.
+    # Drop the 8-byte seq/type suffix of the internal key to get the user key.
     return [(k[:-8] if len(k) > 8 else k, v) for k, v in out]
 
 
@@ -162,7 +162,7 @@ def read_log(path):
 
 
 def read_leveldb(directory):
-    """디렉터리의 .ldb, .log 순으로 모든 레코드를 이어 붙인다(뒤쪽 로그가 더 최신)."""
+    """All records in a directory, .ldb files first, then .log. Later entries are newer."""
     recs = []
     for p in sorted(glob.glob(os.path.join(directory, "*.ldb"))):
         recs.extend(read_sstable(p))

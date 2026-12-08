@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""검증된 복호화 흐름을 단계 그래프 + 탭(요약, 알고리즘 / LLM 추론 / 코드) HTML 로 렌더링한다.
-PNG 는 같은 페이지를 ?paper=1[&lang=ko] 로 캡처한다.
+"""Render a verified decrypt flow as HTML: a stage graph plus tabs (summary and algorithm, LLM reasoning, code).
+The PNG is a capture of the same page with ?paper=1[&lang=ko].
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from subgraph import get_source, load_inputs
 
 BASE = Path(__file__).resolve().parents[2]
 
-# 색, 모양은 서브그래프 범례와 같은 어휘를 쓴다.
+# Colors and shapes match the subgraph legend.
 ROLE_COLORS = {"storage": "#2980b9", "intermediate": "#3d4260", "key_derivation": "#e67e22",
                "decrypt": "#e74c3c", "plaintext": "#8e44ad"}
 ROLE_SHAPES = {"storage": "diamond", "intermediate": "square", "key_derivation": "hexagon",
@@ -29,13 +29,13 @@ _KIND_ROLE = {"storage": "storage", "kdf": "key_derivation", "decrypt": "decrypt
 
 
 def subrole(kind: str, is_last: bool) -> str:
-    """단계 kind → 서브그래프 역할명. verify 는 마지막 단계일 때만 plaintext."""
+    """Stage kind to subgraph role. verify maps to plaintext only on the last stage."""
     if kind == "verify":
         return "plaintext" if is_last else "intermediate"
     return _KIND_ROLE.get(kind, "intermediate")
 
 
-# 화면 라벨만 한/영 토글한다. intermediate 는 메타데이터 파싱 단계라 'parse' 로 보인다.
+# Only display labels switch between ko and en. intermediate is the metadata parsing step, shown as 'parse'.
 ROLE_EN = {"intermediate": "parse", "key_derivation": "key derivation"}
 ROLE_KO = {"storage": "저장소", "intermediate": "파싱", "verify": "검증", "key_derivation": "키 유도",
            "decrypt": "복호화", "plaintext": "평문"}
@@ -80,7 +80,7 @@ I18N = {
     "selectPrompt": {"en": "Select a function node", "ko": "함수 노드를 선택하세요"},
 }
 
-# 뺀 부분은 화면에서 숨기는 게 아니라 html 에 아예 싣지 않는다.
+# Excluded parts are left out of the HTML entirely, not just hidden.
 EXCLUDABLE = {
     "algorithm": "요약·알고리즘 탭(수식형 알고리즘·단계·저장소 줄)과 PNG 의 알고리즘",
     "reasoning": "LLM 추론 탭(선택 응답 원문 포함)",
@@ -94,7 +94,7 @@ EXCLUDABLE = {
 
 
 def parse_exclude(value) -> list[str]:
-    """'a,b' 문자열이나 목록 → 검증된 제외 목록. 모르는 이름은 ValueError."""
+    """'a,b' string or list to a checked exclude list. Unknown names raise ValueError."""
     items = value.split(",") if isinstance(value, str) else list(value or [])
     out = [str(x).strip() for x in items if str(x).strip()]
     bad = [x for x in out if x not in EXCLUDABLE]
@@ -105,7 +105,7 @@ def parse_exclude(value) -> list[str]:
 
 @functools.lru_cache(maxsize=None)
 def beautify(code):
-    """jsbeautifier(선택 의존)가 있으면 정리하고, 없으면 원본을 돌려준다."""
+    """Pretty-print with jsbeautifier if installed (optional dependency), else return code as is."""
     try:
         import jsbeautifier
     except Exception:
@@ -121,7 +121,7 @@ def beautify(code):
 
 
 def source_facts(code):
-    """소스에서 인자, 저장소 호출, 키/필드 같은 데이터플로 근거를 뽑는다."""
+    """Dataflow hints from source: parameters, storage calls, keys and fields."""
     code = code or ""
     relevant = re.compile(r"storage|vault|encrypt|decrypt|cipher|secret|seed|mnemonic|"
                           r"password|salt|nonce|iv|kdf|key|data", re.I)
@@ -165,7 +165,7 @@ def _entry_text(entry):
 
 
 def _function_end(text, brace):
-    """text[brace] 의 '{' 와 짝이 맞는 '}' 다음 위치. 문자열 안의 중괄호는 건너뛴다."""
+    """Index just past the '}' matching the '{' at text[brace]. Braces inside strings are skipped."""
     depth = 0
     quote = None
     esc = False
@@ -191,7 +191,7 @@ def _function_end(text, brace):
 
 
 def original_sources(flow, function_ids, symbols):
-    """컴팩트 LLM 패키지가 아니라 원본 Jelly 위치에서 소스를 복원한다."""
+    """Recover sources from the original Jelly locations, not the compact LLM package."""
     data, sources = _flow_inputs(flow)
     source_texts = [_entry_text(x) for x in sources.values()]
     out = {}
@@ -215,7 +215,7 @@ def original_sources(flow, function_ids, symbols):
             pretty = beautify(get_source(loc, sources))
             out[str(fid)] = {"code": pretty, "file": loc, "role": "소스 근거 함수",
                              "resolved_facts": resolved_constants(pretty)}
-    # Jelly 함수 id 가 없는 심볼(예: $m4_M1)은 중괄호 균형으로 본문을 잘라낸다.
+    # Symbols without a Jelly function id (e.g. $m4_M1) are cut out by brace matching.
     files = data.get("files", [])
     for symbol in symbols:
         for idx, source_entry in sources.items():
@@ -237,7 +237,7 @@ def original_sources(flow, function_ids, symbols):
 
 
 def resolve_decryptor(flow):
-    """복호화기 소스 파일. decryptor_path 또는 'path :: fn(args)' 형식의 decryptor 를 받는다."""
+    """Decryptor source file, from decryptor_path or a decryptor of the form 'path :: fn(args)'."""
     cands = [flow.get("decryptor_path") or "", str(flow.get("decryptor") or "").split("::", 1)[0]]
     for raw in cands:
         raw = raw.strip()
@@ -251,7 +251,7 @@ def resolve_decryptor(flow):
 
 
 def storage_access(flow, inventory):
-    """저장소 백엔드, 키, 읽은 필드. 단계에 store 가 있으면 그 값을 쓰고, 없으면 아는 부분만 조립한다."""
+    """Storage backend, key and fields read. Uses the stage's store if set, else builds what it can."""
     stage = next((s for s in flow.get("stages", []) if s.get("kind") == "storage"), {})
     text = f"{stage.get('title', '')} {stage.get('subtitle', '')}".lower()
     if "indexeddb" in text:
@@ -293,8 +293,8 @@ def graph_data(flow):
     nodes = []
     stages = [s for s in flow["stages"] if s.get("kind") != "codify"]
     for si, s in enumerate(stages):
-        # 다단계 vault 는 같은 함수가 여러 라운드 열에 나오므로 함수 id 로 전역 중복 제거를 하지 않는다.
-        # 한 단계는 카드 하나: 함수들 → 첫 심볼 → 런타임 증거 순으로 앵커를 잡는다.
+        # Multi-round vaults repeat the same function across round columns, so don't dedupe by function id.
+        # One card per stage, anchored on its functions, else its first symbol, else runtime evidence.
         syms = [str(x) for x in s.get("symbols", [])]
         fns = [str(x) for x in s.get("functions", [])]
         if fns:
@@ -333,7 +333,7 @@ def graph_data(flow):
     stage_count = len(stages)
     for nd in nodes:
         nd["subrole"] = subrole(nd["kind"], nd["stage"] == stage_count - 1)
-        # 중간 verify 는 색은 intermediate 지만 열 이름은 '검증'이다.
+        # A verify stage that isn't last gets intermediate colors but keeps the verify column label.
         nd["labelRole"] = "verify" if nd["kind"] == "verify" and nd["subrole"] == "intermediate" else nd["subrole"]
     edges = [{"source": a["id"], "target": b["id"]} for a, b in zip(nodes, nodes[1:])]
     return {"nodes": nodes, "edges": edges, "stageCount": stage_count}
@@ -362,7 +362,7 @@ def render(wallet, flow, target, exclude=()):
                  for fid, info in all_sources.items()]
     store = storage_access(flow, inventory)
     steps = algorithm_steps(flow)
-    # export 가 흐름에 담은 알고리즘을 우선 쓰고, 없을 때만 같은 생성기로 뽑는다.
+    # Use the algorithm export stored in the flow. Regenerate with the same generator only if it's missing.
     algo = flow.get("algorithm") or []
     if not algo:
         try:
@@ -379,11 +379,12 @@ def render(wallet, flow, target, exclude=()):
         + f"\n\n{info['code']}" for fid, info in all_sources.items())
 
     raw_title = flow.get("title", wallet) or wallet
-    # 'X verified …', 'X decrypt flow', 'X 복호화 …' 꼬리를 떼고 지갑 이름만 남긴다(뷰어가 다시 붙인다).
+    # Strip 'verified ...', 'decrypt flow' or '복호화 ...' to leave the wallet name. The viewer adds its own suffix.
     name = re.split(r"\s+(?:verified\b|decrypt(?:ion)?\s+flow\b|복호화)", raw_title, maxsplit=1,
                     flags=re.I)[0].strip() or raw_title
 
-    # 뺀 부분은 payload 의 흐름 원본에서도 지운다. storage 는 그래프 저장소 노드가 쓰므로 둔다.
+    # Excluded parts are also removed from the raw flow in the payload. storage stays; the graph's storage
+    # node uses it.
     if exclude & {"algorithm", "reasoning", "selection_response"}:
         flow["llm_analysis"] = dict(flow.get("llm_analysis") or {})
         flow["selection_record"] = dict(flow.get("selection_record") or {})
@@ -432,7 +433,7 @@ def render(wallet, flow, target, exclude=()):
 
 
 def render_png(html_path, lang="en"):
-    """Chromium 계열 브라우저 헤드리스 캡처로 논문용 PNG 를 만든다."""
+    """Paper-ready PNG via a headless Chromium-based browser capture."""
     candidates = [shutil.which("chrome"), shutil.which("google-chrome"), shutil.which("chromium"),
                   shutil.which("msedge"), r"C:\Program Files\Google\Chrome\Application\chrome.exe",
                   r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",

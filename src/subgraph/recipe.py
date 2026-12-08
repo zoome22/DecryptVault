@@ -1,4 +1,4 @@
-"""노드 소스에서 암호 레시피 조각(KDF 파라미터, cipher, vault 필드)을 뽑고 키 체인을 따라간다."""
+"""Pull crypto recipe pieces (KDF params, cipher, vault fields) from node sources and follow key chains."""
 
 import re
 
@@ -28,7 +28,7 @@ PARAM_PATTERNS = {
         r'(SHA-?\d+)',
     ],
     "N": [
-        # scrypt 비용 인자는 2 ** 14, 1 << 14 처럼 2의 거듭제곱 식으로 쓰는 일이 흔하다.
+        # scrypt cost is often written as a power of two: 2 ** 14, 1 << 14
         r'\bN\b[\s]*[:=][\s]*(\d+(?:\s*(?:\*\*|<<)\s*\d+)?)',
         r'"n"[\s]*:[\s]*([\d]+)',
     ],
@@ -44,7 +44,7 @@ PARAM_PATTERNS = {
         r'keylen[\s]*[:=][\s]*([\d]+)',
     ],
     "key_slice": [
-        r'\.slice\((\d{2,}),\s*(\d+)\)',   # 오프셋 10 이상만
+        r'\.slice\((\d{2,}),\s*(\d+)\)',   # offset >= 10 only
         r'\.subarray\((\d{2,}),\s*(\d+)\)',
     ],
 }
@@ -54,7 +54,7 @@ _POW_EXPR_RE = re.compile(r'(\d+)\s*(\*\*|<<)\s*(\d+)')
 
 
 def _eval_pow_expr(v):
-    """'2 ** 12' · '1 << 14' 같은 정수 거듭제곱 식이면 값으로, 아니면 그대로."""
+    """Evaluate an integer power expression like '2 ** 12' or '1 << 14'; anything else is returned as is."""
     m = _POW_EXPR_RE.fullmatch(v.strip()) if isinstance(v, str) else None
     if not m:
         return v
@@ -76,8 +76,8 @@ def extract_params_from_source(source):
     return result
 
 
-# runtime 출처: 객체 속성으로 읽는 암호 파라미터(예: es.n, y.crypto.ciphertext).
-# hash 는 메서드 .hash() 와 겹쳐서 뺀다.
+# "runtime" provenance: crypto params read as object properties (es.n, y.crypto.ciphertext).
+# hash is left out since it collides with .hash() calls.
 _PARAM_VOCAB = (
     "iterations", "iter", "rounds", "salt", "dklen", "keylen", "keylength",
     "n", "r", "p", "c", "iv", "nonce", "mac", "tag", "ciphertext",
@@ -88,13 +88,13 @@ _RUNTIME_PARAM_RE = re.compile(
 )
 
 
-# 복호화 레시피 조각: cipher, KDF 이름, vault 필드 경로, iv, salt 길이, MAC 방식.
+# recipe pieces: cipher, KDF name, vault field paths, iv/salt lengths, MAC
 _CIPHER_LITERAL_RE = re.compile(r'["\'](aes-\d{3}-(?:gcm|ctr|cbc|ccm))["\']', re.I)
 _CIPHER_WEBCRYPTO_RE = re.compile(r'name\s*:\s*["\'](aes-(?:gcm|ctr|cbc))["\']', re.I)
 _CIPHER_NODE_RE = re.compile(r'createDecipher(?:iv)?\(\s*["\']([a-z0-9-]+)["\']', re.I)
 _KDF_NAME_RE = re.compile(r'["\'](scrypt|pbkdf2|argon2(?:id|i|d)?)["\']', re.I)
 _SECRETBOX_RE = re.compile(r'(secretbox(?:_open)?|xsalsa20poly1305|crypto_secretbox)', re.I)
-# "crypto/cipherparams/iv" 같은 슬래시 키 경로. URL 오탐을 줄이려 2~4단계만.
+# slash key paths like "crypto/cipherparams/iv". 2 to 4 segments only, to cut URL false positives.
 _VAULT_FIELD_RE = re.compile(r'["\']([a-z][a-z0-9_]*(?:/[a-z0-9_]+){1,3})["\']')
 # getRandomValues(new Uint8Array(16)) / randomBytes(32)
 _RANDLEN_RE = re.compile(r'(?:Uint8Array|randomBytes)\(\s*(\d{1,3})\s*\)')
@@ -102,8 +102,8 @@ _MAC_RE = re.compile(r'(keccak256|keccak_?256|sha3_?256|createHmac|hmac|timingSa
 
 
 def extract_crypto_recipe(source):
-    """노드 소스의 복호화 레시피 조각을 {name, provenance, value} 목록으로 뽑는다.
-    provenance: cipher / kdf / vault_field / byte_length(iv, salt, nonce 길이) / mac."""
+    """Recipe pieces in a node's source as [{name, provenance, value}].
+    provenance: cipher / kdf / vault_field / byte_length (iv, salt, nonce length) / mac."""
     out = []
     seen = set()
 
@@ -122,7 +122,7 @@ def extract_crypto_recipe(source):
     if _SECRETBOX_RE.search(source):
         put("cipher", "cipher", "xsalsa20-poly1305(secretbox)")
     for m in _VAULT_FIELD_RE.findall(source):
-        # 라우팅, URL 경로를 거르려고 암호 키워드가 든 경로만 받는다
+        # only paths with a crypto keyword, to drop routes and URLs
         if any(h in m.lower() for h in (
             "crypto", "cipher", "kdf", "mac", "salt", "iv", "nonce",
             "ciphertext", "digest", "tag", "params",
@@ -140,8 +140,8 @@ def extract_crypto_recipe(source):
     return out
 
 
-# minify 번들은 알고리즘명을 모듈 스코프 상수로 넘기는 일이 흔하다({name:a,iv:i}, .toString(n)).
-# 정규식은 변수 참조만 잡고 값은 렉시컬 스코프(_scope_const)로 푼다.
+# Minified bundles often pass algorithm names as module-scope constants ({name:a,iv:i}, .toString(n)).
+# The regex only catches the variable reference; the value is resolved lexically (_scope_const).
 _FREEVAR_CIPHER_RE = re.compile(r'(?:name|algorithm)\s*:\s*([A-Za-z_$][\w$]*)')
 _FREEVAR_ENCODING_RE = re.compile(
     r'(?:\.toString\(|TextDecoder\s*\(|TextEncoder\s*\()\s*([A-Za-z_$][\w$]*)\s*[),]'
@@ -154,14 +154,14 @@ _CIPHER_ALG_VALUES = {
 }
 _ENCODING_VALUES = {"utf-8", "utf8", "hex", "base64", "latin1", "ascii", "binary"}
 
-# 암호 파라미터를 추출할 소스의 최대 길이. 복호화, KDF, MAC 루틴은 수백~수천 자이고, 수십만 자인
-# 모듈 래퍼에서는 한 글자 속성이 파라미터로 잘못 잡힌다.
+# Max source length for param extraction. Decrypt, KDF and MAC routines are hundreds to a few thousand
+# chars; in module wrappers of hundreds of thousands, one-letter props get misread as params.
 _MAX_RECIPE_SOURCE_LEN = 8000
 
 
 def resolve_freevar_recipe(fid, source, jelly, sources, range_index, cache):
-    """자유변수로 넘긴 cipher/encoding 이름을 scope-const 로 풀어 (name, 'scope-const', value) 목록으로.
-    알려진 알고리즘, 인코딩 이름으로 풀린 값만 받는다."""
+    """Resolve cipher/encoding names passed as free variables. Returns [(name, 'scope-const', value)].
+    Only values that are known algorithm or encoding names are kept."""
     out = []
     seen = set()
 
@@ -188,8 +188,8 @@ def resolve_freevar_recipe(fid, source, jelly, sources, range_index, cache):
     return out
 
 
-# KDF 파라미터 자리의 자유변수(iterations:r 에서 const r=3e5 등)도 같은 방식으로 푼다.
-# 이름은 RFC 8018, RFC 7914, WebCrypto 의 표준 파라미터 이름만, 값은 숫자만 받는다.
+# Same for free variables in KDF param slots (iterations:r with const r=3e5).
+# Names limited to the standard ones from RFC 8018, RFC 7914 and WebCrypto; numeric values only.
 _FREEVAR_KDFPARAM_RE = re.compile(
     r'(?<![\w$.])(iterations|N|r|p|c|dkLen|dklen|keylen)\s*:\s*([A-Za-z_$][\w$]*)(?![\w$]|\s*[.(\[])'
 )
@@ -198,7 +198,7 @@ _KDFPARAM_KEY = {"iterations": "iterations", "c": "iterations", "N": "N", "r": "
 
 
 def resolve_freevar_kdf_params(fid, source, jelly, sources, range_index, cache):
-    """KDF 파라미터 자리의 자유변수를 scope-const 로 풀어 (name, 'scope-const', 숫자) 목록으로."""
+    """[(name, 'scope-const', number)] for free variables in KDF param slots."""
     out, seen = [], set()
     for m in _FREEVAR_KDFPARAM_RE.finditer(source):
         key, var = _KDFPARAM_KEY[m.group(1)], m.group(2)
@@ -215,8 +215,9 @@ def resolve_freevar_kdf_params(fid, source, jelly, sources, range_index, cache):
     return out
 
 
-# 정적 속성 상수로 넘긴 KDF 파라미터(hmacSha512(p, d, X.DEFAULT_ITERATIONS) + X.DEFAULT_ITERATIONS=2e4).
-# PROP 이름에 표준 파라미터 이름이 들어 있고, 함수 근처(±_STATIC_PROP_WINDOW 자)의 대입이 한 값뿐일 때만 받는다.
+# KDF params passed as static property constants (hmacSha512(p, d, X.DEFAULT_ITERATIONS) with
+# X.DEFAULT_ITERATIONS=2e4). Taken only when PROP contains a standard param name and all assignments
+# within _STATIC_PROP_WINDOW chars of the function agree on one value.
 _STATIC_PROP_REF_RE = re.compile(
     r'(?<![\w$.])([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)(?![\w$]|\s*\(|\s*=(?!=))')
 _STATIC_PROP_KEYS = (("iterations", "iterations"), ("dklen", "dklen"), ("keylen", "dklen"))
@@ -234,7 +235,7 @@ def _static_prop_param_key(prop):
 
 
 def resolve_static_prop_kdf_params(fid, source, jelly, sources):
-    """Obj.PROP 로 넘긴 KDF 파라미터를 근처의 정적 대입으로 풀어 (name, 'scope-const', 숫자) 목록으로."""
+    """[(name, 'scope-const', number)] for KDF params passed as Obj.PROP, from nearby static assignments."""
     loc = parse_func_location(jelly.get("functions", {}).get(str(fid), ""))
     if not loc or loc["file_idx"] not in sources:
         return []
@@ -268,7 +269,7 @@ def resolve_static_prop_kdf_params(fid, source, jelly, sources):
     return out
 
 
-# 복호화 후보에서 호출 방향으로 위임 대상을 따라가는 최대 홉 수(BFS max_depth 와 같은 값).
+# max hops to follow delegation from a decrypt candidate in call direction (same as BFS max_depth)
 DELEGATION_MAX_HOPS = 4
 
 
@@ -282,19 +283,20 @@ def _func_head_name(src):
     return m.group(1) if m and m.group(1) not in ("function", "async") else None
 
 
-# 키 체인: `x = await f(…)` 의 반환 경로가 복호화 함수에 닿으면 x 는 앞 단계 복호화의 평문이다
-# (다단계 vault). 깊이는 저장소 쪽과 복호화 쪽 위임을 한 번씩 거칠 수 있게 위임 홉의 두 배.
+# Key chain: if the return path of `x = await f(…)` reaches a decrypt function, x is plaintext from an
+# earlier stage (multi-stage vault). Depth is twice the delegation hops so one storage-side and one
+# decrypt-side delegation both fit.
 _KEY_CHAIN_DEPTH = 2 * DELEGATION_MAX_HOPS
 _ASSIGN_CALL_RE = re.compile(
     r'(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+|yield\s+)?(?:[\w$]+\.)*([A-Za-z_$][\w$]*)\s*\(')
-# 화살표 함수의 식 본문: `(…) => 식` / `x => 식`
+# arrow function expression body: `(…) => expr` / `x => expr`
 _ARROW_EXPR_BODY_RE = re.compile(r'^\s*(?:async\s*)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>\s*(?!\{)(.{1,300})',
                                   re.S)
 
 
 def _returned_decrypt_path(fid, jelly, sources, callee_of, cache, depth, seen):
-    """fid 의 반환값이 복호화 출력이면 [fid, …, 복호화 함수] 경로, 아니면 None.
-    DECRYPT_PRIMS 에 닿을 때까지 return 식의 호출과 이름 없는 콜백을 따라간다."""
+    """[fid, …, decrypt function] if fid returns decrypt output, else None.
+    Follows calls in return expressions and anonymous callbacks until a DECRYPT_PRIMS hit."""
     if fid in seen:
         return None
     seen.add(fid)
@@ -326,7 +328,7 @@ def _returned_decrypt_path(fid, jelly, sources, callee_of, cache, depth, seen):
 
 
 def trace_decrypted_inputs(fid, jelly, sources, callee_of, cache):
-    """복호화 함수 fid 안에서 다른 복호화의 출력을 받은 변수들: [(변수, 호출 이름, 경로)]."""
+    """Variables in decrypt function fid that hold another decrypt's output: [(var, call name, path)]."""
     src = _func_source_cached(fid, jelly, sources, cache)
     if not callee_of or not src or len(src) > _MAX_RECIPE_SOURCE_LEN:
         return []
@@ -345,7 +347,7 @@ def trace_decrypted_inputs(fid, jelly, sources, callee_of, cache):
 
 
 def build_param_map(subgraph_nodes, jelly, sources, call_site_map=None):
-    """노드별 {"params": 소스의 리터럴 파라미터, "traced": 호출 지점 인자의 역추적 값}."""
+    """Per node: {"params": literal params from source, "traced": back-traced call site argument values}."""
     node_map = {n["id"]: n for n in subgraph_nodes}
     result   = {}
     call_site_map = call_site_map or {"by_callee": {}, "by_edge": {}}

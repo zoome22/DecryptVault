@@ -1,4 +1,4 @@
-"""함수 선택 지시문(v12). 증거 패키지의 후보 카드와 후보별 흐름을 템플릿에 넣는다."""
+"""Function selection prompt (v12): candidate cards and per-candidate flows from the evidence package."""
 from __future__ import annotations
 
 import collections
@@ -7,21 +7,21 @@ import os
 import re
 from typing import Any
 
-# DV_LANG=en 이면 영어 지시문(번역만 다르다). 다른 모듈도 이 값을 읽는다.
-EN = os.environ.get("DV_LANG", "").lower() == "en"
+# English unless DV_LANG=ko (the Korean prompts are translations). Other modules read this too.
+EN = os.environ.get("DV_LANG", "en").lower() != "ko"
 
 
 def L(ko: str, en: str) -> str:
-    """사용자와 LLM 에 보이는 문구를 언어 설정대로 고른다."""
+    """Pick user- and LLM-facing text by language."""
     return en if EN else ko
 
 
 VERSION = "v12-en" if EN else "v12"
 
-# 이 라이브러리 표시가 있는 후보는 1단계에서 제외한다.
+# Candidates with these library flags are excluded in stage 1.
 LIB_FLAGS = ("JSON_wallet", "lowlevel_library")
 
-# 이보다 긴 후보는 대개 모듈 전체를 감싼 함수다.
+# Candidates longer than this are usually module wrappers.
 SNIPPET_CHARS = 800
 
 _TEMPLATE_KO = """증거 패키지만 근거로 판단한다.
@@ -96,7 +96,7 @@ def _is_library(c: dict[str, Any]) -> bool:
 
 
 def num_key(x: str):
-    """숫자 id 는 수 크기순, 그 밖은 뒤로."""
+    """Numeric ids sort by value, others go last."""
     return (not x.isdigit(), int(x) if x.isdigit() else 0, x)
 
 
@@ -109,7 +109,7 @@ def edges(pkg: dict[str, Any]) -> list[tuple[str, str]]:
 
 
 def callee_map(edge_list: list[tuple[str, str]], ids: set[str]) -> dict[str, list[str]]:
-    """ids 안의 호출 관계를 호출자별 피호출자 목록으로(정렬, 중복 제거)."""
+    """Edges within ids as caller → sorted, deduplicated callees."""
     out: dict[str, list[str]] = {}
     for a, b in sorted({(a, b) for a, b in edge_list if a in ids and b in ids},
                        key=lambda e: (num_key(e[0]), num_key(e[1]))):
@@ -122,7 +122,7 @@ def code_of(byid: dict[str, dict[str, Any]], fid: str) -> str:
 
 
 def _snippets(func_ids: list[str], jelly: str | None, src_dir: str | None) -> dict[str, str | None]:
-    """패키지에 소스가 없는 후보의 소스를 Jelly 위치로 뽑는다. 실패하면 None."""
+    """Pull source for candidates missing it in the package, via Jelly locations. None on failure."""
     if not jelly or not func_ids:
         return {}
     from subgraph import get_source, load_inputs  # type: ignore
@@ -139,7 +139,8 @@ def _snippets(func_ids: list[str], jelly: str | None, src_dir: str | None) -> di
 
 
 def flow_functions(c: dict[str, Any], edges: list[tuple[str, str]]) -> set[str]:
-    """후보 c 의 묶음에서 조상, 자손, 같은 부모가 부르는 형제와 그 자손, decrypt_output 체인 함수(자신 포함)."""
+    """Within candidate c's group: ancestors, descendants, siblings called by the same parent and their
+    descendants, and decrypt_output chain functions. Includes c itself."""
     fid = str(c["decrypt_function_id"])
     group = {str(x) for x in (c.get("node_ids") or [])} | {fid}
     down: dict[str, set[str]] = collections.defaultdict(set)
@@ -168,7 +169,7 @@ def flow_functions(c: dict[str, Any], edges: list[tuple[str, str]]) -> set[str]:
 
 def render_candidates(pkg: dict[str, Any], jelly: str | None = None,
                       src_dir: str | None = None, include_libs: bool = False) -> str:
-    """후보 카드 절. 라이브러리 표시 후보는 한 줄로만 알리고, include_libs=True(2단계)면 카드로 싣는다."""
+    """Candidate cards. Library-flagged candidates get one line, or full cards with include_libs=True (stage 2)."""
     cands = pkg.get("decrypt_candidates", [])
     byid = nodes_by_id(pkg)
     keep = [c for c in cands if include_libs or not _is_library(c)]
@@ -185,7 +186,7 @@ def render_candidates(pkg: dict[str, Any], jelly: str | None = None,
         cps = list(dict.fromkeys(f"{x['name']}={x['value']}@{x.get('from_func')}"
                                  for x in c.get("crypto_parameters", [])))
         code = code_of(byid, fid) or (snips.get(fid) or "").strip()[:SNIPPET_CHARS]
-        # 순위, 완결 상태는 선택을 유도하므로 싣지 않는다.
+        # Rank and completeness are left out; they would bias the choice.
         flag = "·".join(k for k in LIB_FLAGS if c.get(k)) if include_libs else ""
         lines.append(f"### func {fid} ({flag})" if flag else f"### func {fid}")
         if cps:
@@ -195,14 +196,14 @@ def render_candidates(pkg: dict[str, Any], jelly: str | None = None,
 
 
 def candidate_flows(pkg: dict[str, Any], include_libs: bool = False) -> dict[str, set[str]]:
-    """후보 id → 흐름 함수 집합. include_libs=True(2단계)면 라이브러리 표시 후보도 포함한다."""
+    """Candidate id → flow function ids. include_libs=True (stage 2) keeps library-flagged candidates."""
     el = edges(pkg)
     return {str(c["decrypt_function_id"]): flow_functions(c, el)
             for c in pkg.get("decrypt_candidates", []) if include_libs or not _is_library(c)}
 
 
 def render_flow(pkg: dict[str, Any], include_libs: bool = False) -> str:
-    """후보별 흐름 함수, 합집합의 호출 관계, 후보가 아닌 흐름 함수의 소스."""
+    """Flow functions per candidate, call edges over their union, and source of non-candidate flow functions."""
     cand_ids = {str(c["decrypt_function_id"]) for c in pkg.get("decrypt_candidates", [])}
     byid = nodes_by_id(pkg)
     lines = [HDR_FLOW_PER]
@@ -232,13 +233,13 @@ def build_prompt(pkg: dict[str, Any], jelly: str | None = None,
 
 
 def build_prompt_for(pkg: dict[str, Any]) -> str:
-    """소스가 빠진 후보는 패키지에 기록된 inputs.jelly, src_dir 로 채운다."""
+    """Candidates missing source are filled from the package's inputs.jelly and src_dir."""
     inputs = pkg.get("inputs") or {}
     return build_prompt(pkg, inputs.get("jelly"), inputs.get("src_dir"))
 
 
-# 2단계(vault indirection): 1단계 평문이 다른 암호화 레코드를 가리키는 포인터일 때 그 레코드의
-# 복호화 함수를 고른다. 라이브러리 표시 후보도 내부 keystore 복호화기일 수 있어 후보에 넣는다.
+# Stage 2 (vault indirection): the stage-1 plaintext points to another encrypted record; pick that
+# record's decrypt function. Library-flagged candidates stay in since they may be the inner keystore decryptor.
 VERSION_STAGE2 = "v12-stage2-en" if EN else "v12-stage2"
 
 _STAGE2_TEMPLATE_KO = """증거 패키지만 근거로 판단한다.
@@ -303,7 +304,7 @@ STAGE2_TEMPLATE = _STAGE2_TEMPLATE_EN if EN else _STAGE2_TEMPLATE_KO
 
 
 def _render_inner_record(referenced_records: list | None) -> str:
-    """run_decrypt 의 vault_indirection.referenced_records([{key, shape}])를 그린다. 없으면 일반형 설명."""
+    """Render run_decrypt's vault_indirection.referenced_records ([{key, shape}]), or a generic form if empty."""
     if not referenced_records:
         if EN:
             return ("(See vault_indirection.referenced_records in the stage-1 run_decrypt result. "

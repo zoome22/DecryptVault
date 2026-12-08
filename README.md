@@ -1,63 +1,65 @@
 # DecryptVault
 
-브라우저 확장 지갑의 코드를 정적 분석(Jelly 콜그래프)으로 훑어 vault 복호화 함수를 찾고, 복호화 코드와 흐름 그래프를 만드는 MCP 도구입니다. 함수 선택과 코드 작성은 호스트 LLM(Claude Code 등)이 하고, 도구는 증거·지시문·검증을 맡습니다.
+An MCP server that statically analyzes a browser-extension wallet through a [Jelly](https://github.com/cs-au-dk/jelly) call graph, finds the function that decrypts its vault, and produces a decryptor and a flow graph. The host LLM (Claude Code or similar) picks the function and writes the code; the tools supply evidence, prompts and checks.
 
-포렌식·연구용입니다. 본인 소유 지갑을 본인이 아는 비밀번호로만 분석하세요. 평문(니모닉·키)은 반환값·로그에 담지 않고 성공 여부와 지문만 돌려줍니다.
+For forensics and research. Only analyze wallets you own, with passwords you know. Plaintext (mnemonics, keys) is never returned or logged; you get a success flag and a fingerprint.
 
-## 설치
+## Install
 
-Python 3.10 이상이 필요합니다. PNG 를 만들려면 Chrome 이나 Edge 도 있어야 합니다.
+Python 3.10+. Chrome or Edge is needed for the PNG output.
 
 ```bash
 git clone https://github.com/zoome22/DecryptVault && cd DecryptVault
 pip install -r requirements.txt
 ```
 
-분석할 확장의 Jelly 콜그래프 JSON 과 소스를 준비합니다.
-- 논문의 지갑 5종은 별도로 전달되는 `jelly.7z` 를 레포 루트에 풀면 됩니다(`7z x jelly.7z` → `jelly/`). 경로는 [아래 표](#지갑-5종-입력-경로)에 있습니다.
-- 다른 확장은 그 소스에 [Jelly](https://github.com/cs-au-dk/jelly) 를 돌려 콜그래프를 만듭니다.
+You need the extension's Jelly call-graph JSON and its source.
+- For the five wallets in the paper, unpack the separately distributed `jelly.7z` at the repo root (`7z x jelly.7z` gives `jelly/`). Paths are listed [below](#inputs-for-the-five-wallets).
+- For any other extension, run Jelly on its source.
 
-## MCP 로 쓰기
+## Use with MCP
 
-1. 서버 등록: 레포 폴더에서 에이전트에게 *"이 레포의 `jelly_mcp.py` 를 MCP 서버로 붙여 줘"* 라고 하면 됩니다. 직접 하려면 `.mcp.example.json` 을 `.mcp.json` 으로 복사하고 `jelly_mcp.py` 의 절대경로를 채웁니다.
-2. 분석: 콜그래프와 소스 경로를 주고 맡깁니다.
-   > `jelly/metamask-13.55.0.0/callgraph/background.callgraph.json` (소스 `jelly/metamask-13.55.0.0/src`) 을 분석해 줘.
+1. Register the server. Ask your agent to add this repo's `jelly_mcp.py` as an MCP server, or copy `.mcp.example.json` to `.mcp.json` and fill in the absolute path of `jelly_mcp.py`.
+2. Ask for an analysis, giving the call graph and source:
+   > Analyze `jelly/metamask-13.55.0.0/callgraph/background.callgraph.json` (source `jelly/metamask-13.55.0.0/src`).
 
-   에이전트가 `extract_subgraph` → `codify` → `export_verified_flow` 를 차례로 불러 복호화 코드와 흐름 그래프(HTML·PNG)를 냅니다.
-3. 복호화(선택): 끝에 *"설치된 vault 로 복호화해 볼까요?"* 라고 물으면, `secrets/pw.txt` 에 비밀번호 후보를 적고 *"돌려"* 라고 답합니다. 비밀번호는 채팅에 적지 마세요. `run_decrypt` 가 등록된 복호화기를 실행합니다.
+   The agent calls `extract_subgraph`, `codify` and `export_verified_flow`, and ends with a decryptor and a flow graph (HTML and PNG).
+3. Optionally decrypt. When the agent asks "Shall we decrypt the installed vault?", put password candidates in `secrets/pw.txt` (not in chat) and say yes. `run_decrypt` runs the registered decryptor.
 
-## CLI 로 쓰기
+Tool text is English. Set `DV_LANG=ko` for Korean.
 
-LLM 없이 단계별로 돌립니다. 각 단계는 LLM 에 줄 지시문을 `out/llm_input/` 에 쓰고 멈추며, 받은 답을 다음 실행에 넘기면 이어집니다. 같은 명령에 옵션을 하나씩 더하면 됩니다.
+## Use from the command line
+
+`run_pipeline.py` runs the same steps without an LLM. Each step writes a prompt to `out/llm_input/` and stops; pass the LLM's answer on the next run. Add one option per step:
 
 ```bash
 CG="--callgraph jelly/metamask-13.55.0.0/callgraph/background.callgraph.json --src jelly/metamask-13.55.0.0/src --tag metamask"
 
-python run_pipeline.py $CG                                             # 1. 선택 지시문
-python run_pipeline.py $CG --skip-subgraph --selection-file answer.txt # 2. 코드 작성 지시문
+python run_pipeline.py $CG                                             # 1. selection prompt
+python run_pipeline.py $CG --skip-subgraph --selection-file answer.txt # 2. code prompt
 python run_pipeline.py $CG --skip-subgraph --selection-file answer.txt \
-    --decryptor-file decrypt.py                                        # 3. 복호화기 등록 + 재구성 지시문
-    # 3 에 이어서:  --flow-file flow.json                               # 4. 결과 HTML·PNG
-    #               --wallet metamask --decrypt --password-file secrets/pw.txt   # 5. 설치 vault 복호화
+    --decryptor-file decrypt.py                                        # 3. register decryptor, reconstruction prompt
+    # then add:  --flow-file flow.json                                  # 4. result HTML and PNG
+    #            --wallet metamask --decrypt --password-file secrets/pw.txt   # 5. decrypt the installed vault
 ```
 
-| 파일 | 내용 |
+| File | Contents |
 |---|---|
-| `answer.txt` | 선택 지시문에 대한 LLM 답 전체 (`select=N` 포함) |
-| `decrypt.py` | 코드 작성 지시문대로 LLM 이 짠 `def decrypt(record, password)` |
-| `flow.json` | 재구성 지시문대로 LLM 이 채운 결과 JSON |
+| `answer.txt` | the LLM's full answer to the selection prompt (with `select=N`) |
+| `decrypt.py` | the `def decrypt(record, password)` the LLM wrote from the code prompt |
+| `flow.json` | the result JSON the LLM filled in from the reconstruction prompt |
 
-`--wallet` 은 metamask·rabby·coinbase·phantom·trust 중 하나이고, 그 밖의 확장은 `--ext-id <확장ID>` 를 씁니다. 전체 옵션은 `python run_pipeline.py --help` 로 볼 수 있습니다.
+`--wallet` is one of metamask, rabby, coinbase, phantom, trust; for other extensions use `--ext-id <id>`. See `python run_pipeline.py --help`.
 
-## 복호화와 비밀번호
+## Passwords and plaintext
 
-- 비밀번호 후보는 `secrets/pw.txt` 에 한 줄에 하나씩 적습니다(`secrets/pw.txt.example` 참고). `secrets/` 는 git 에서 제외됩니다.
-- 평문은 `secrets/output.<지갑>.txt` 에만 저장됩니다. 저장하지 않으려면 CLI 에 `--no-reveal` 을 붙입니다.
-- 확장이 설치되지 않은 PC 에서는 원래 PC 의 Chrome `User Data` 를 담은 `vault_transfer/` 를 레포 루트에 풀어 두면 자동으로 읽습니다. `JELLY_VAULT_DIR` 환경변수로 다른 위치를 지정할 수도 있습니다.
+- Put password candidates in `secrets/pw.txt`, one per line (see `secrets/pw.txt.example`). `secrets/` is git-ignored.
+- Plaintext is written only to `secrets/output.<wallet>.txt`. On the CLI, `--no-reveal` skips that.
+- On a machine without the extension, unpack the original machine's Chrome `User Data` as `vault_transfer/` at the repo root, or point `JELLY_VAULT_DIR` at it.
 
-## 지갑 5종 입력 경로
+## Inputs for the five wallets
 
-| 지갑 | 콜그래프 | 소스 |
+| Wallet | Call graph | Source |
 |---|---|---|
 | MetaMask | `jelly/metamask-13.55.0.0/callgraph/background.callgraph.json` | `jelly/metamask-13.55.0.0/src` |
 | Rabby | `jelly/rabby-0.94.15/callgraph/background.callgraph.json` | `jelly/rabby-0.94.15/src` |
@@ -65,37 +67,37 @@ python run_pipeline.py $CG --skip-subgraph --selection-file answer.txt \
 | Phantom | `jelly/phantom-26.38.1/callgraph/background.callgraph.json` | `jelly/phantom-26.38.1/src` |
 | Trust | `jelly/trust/jelly_result.json` | `jelly/trust` |
 
-## 산출물
+## Outputs
 
-모두 `out/` 아래에 쌓이며, 다시 만들 수 있어 git 에는 올리지 않습니다.
+Everything goes under `out/`, which is not tracked.
 
-| 경로 | 내용 |
+| Path | Contents |
 |---|---|
-| `out/subgraph/` | 콜그래프 분석 결과와 증거 패키지 (MCP) |
-| `out/llm_input/` | 증거 패키지와 단계별 지시문 (CLI) |
-| `out/llm_output/decrypt_code/` | 등록된 복호화기 |
-| `out/llm_output/decrypt_flow/` | 결과 JSON·HTML·PNG |
-| `out/log/` | 선택 응답 원문, 함수 열람·복호화 실행 기록 |
+| `out/subgraph/` | call-graph analysis and evidence packages (MCP) |
+| `out/llm_input/` | evidence packages and per-step prompts (CLI) |
+| `out/llm_output/decrypt_code/` | registered decryptors |
+| `out/llm_output/decrypt_flow/` | result JSON, HTML and PNG |
+| `out/log/` | raw selection answers, source lookups, decryption runs |
 
-## 구성
+## Layout
 
-| 경로 | 역할 |
+| Path | Role |
 |---|---|
-| `jelly_mcp.py` | MCP 서버 |
+| `jelly_mcp.py` | MCP server |
 | `run_pipeline.py` | CLI |
-| `src/subgraph/` | 콜그래프 분석 엔진 (`src/` 에서 `python -m subgraph`) |
-| `src/decryptors/` | 암호 프리미티브, 생성 복호화기 검증·실행 |
-| `src/wallet_access/` | Chrome 확장 저장소(LevelDB) 리더 |
-| `src/visualize/` | 결과 HTML·PNG 렌더러 |
-| `src/*_protocol.py` | LLM 에 주는 선택·코드 작성·재구성 지시문 |
-| `tests/` | 회귀 테스트 |
+| `src/subgraph/` | call-graph analysis engine (`python -m subgraph` from `src/`) |
+| `src/decryptors/` | crypto primitives; checks and runs generated decryptors |
+| `src/wallet_access/` | Chrome extension storage (LevelDB) reader |
+| `src/visualize/` | result HTML and PNG renderer |
+| `src/*_protocol.py` | selection, code and reconstruction prompts |
+| `tests/` | regression tests |
 
-## 테스트
+## Tests
 
-지시문·알고리즘 식·MCP 도구 설명·결과 HTML·엔진 산출물을 `tests/golden/` 의 기준 해시와 비교합니다. HTML·엔진 테스트는 `jelly/` 가 있어야 돌고, 없으면 건너뜁니다.
+Prompts, algorithm expressions, MCP tool descriptions, result HTML and engine output are compared against the hashes in `tests/golden/`. The HTML and engine tests need `jelly/` and are skipped without it.
 
 ```bash
 pip install pytest
-python -m pytest                    # 엔진은 trust 만 (~40초)
-DV_FULL_ENGINE=1 python -m pytest   # 콜그래프 13개 전부 (~2.5분)
+python -m pytest                    # engine: trust only (~40 s)
+DV_FULL_ENGINE=1 python -m pytest   # all 13 call graphs (~2.5 min)
 ```

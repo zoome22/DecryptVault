@@ -1,6 +1,7 @@
-"""흐름 재구성 지시문(r4). 선택, 분석 응답을 export_verified_flow 의 result_json 뼈대에 옮기게 한다.
+"""Flow reconstruction prompt (r4). Has the LLM move the selection and analysis response into the
+result_json skeleton for export_verified_flow.
 
-새 증거는 주지 않는다. 경로 등 도구가 채우는 값은 뼈대에 두지 않는다.
+No new evidence is given. Values the tool fills in, such as paths, are left out of the skeleton.
 """
 from __future__ import annotations
 
@@ -98,7 +99,7 @@ TEMPLATE = _TEMPLATE_EN if EN else _TEMPLATE_KO
 
 
 def skeleton(*, func_id: str, llm_json: str, stages: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """LLM 이 채울 result_json 뼈대."""
+    """result_json skeleton for the LLM to fill."""
     return {
         "title": "<wallet product name> decrypt flow" if EN else "<지갑 제품 이름> decrypt flow",
         "context": "<analyzed extension/script>" if EN else "<분석한 확장·스크립트>",
@@ -112,7 +113,7 @@ def skeleton(*, func_id: str, llm_json: str, stages: list[dict[str, Any]] | None
 
 
 def stages_draft(parsed: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """selection_log.parse_stages 의 단계 → stages 초안(slot, kind, functions). 'none' 단계는 뺀다."""
+    """selection_log.parse_stages output → stage drafts (slot, kind, functions). Drops 'none' stages."""
     return [{"slot": f"{st.get('slot')}" + (f"-{st.get('round')}" if st.get("round", 1) > 1 else ""),
              "kind": st.get("kind"), "functions": list(st.get("functions") or []),
              "title": "", "title_ko": "", "subtitle": "", "evidence": ""}
@@ -127,14 +128,14 @@ def build_prompt(*, func_id: str, skel: dict[str, Any], response: str = "") -> s
 
 
 def algorithm_gaps(lines: list[str]) -> list[str]:
-    """수식형 알고리즘에서 이름이 확인되지 않아 기호로 남은 칸."""
+    """Slots left as bare symbols in the algorithm because the name was not confirmed."""
     text = "\n".join(lines or [])
     gaps = []
     if "KDF(" in text:
         gaps.append("KDF name unconfirmed (KDF)" if EN else "키 유도 함수 이름 미확인(KDF)")
     if " Decrypt(" in text or "= Decrypt(" in text:
         gaps.append("cipher name unconfirmed (Decrypt)" if EN else "암호 이름 미확인(Decrypt)")
-    if re.search(r"(?<![A-Za-z])MAC\(", text):  # HMAC( 는 제외
+    if re.search(r"(?<![A-Za-z])MAC\(", text):  # skip HMAC(
         gaps.append("MAC hash name unconfirmed (MAC)" if EN else "MAC 해시 이름 미확인(MAC)")
     if "argmax" in text:
         gaps.append("key-derivation argument not found in the record or source was fixed by the "

@@ -1,4 +1,4 @@
-"""그래프 JSON, HTML 과 LLM 증거 패키지를 만든다."""
+"""Graph JSON, HTML and the LLM evidence package."""
 
 import functools
 import json
@@ -8,7 +8,7 @@ from .flow import build_flow_summary, collect_evidence
 from .roles import GROUP_COLORS, ROLE_COLORS, classify_role_flags
 from .sources import format_location, get_source
 
-# 템플릿의 __GRAPH_DATA__ 등 토큰은 str.replace 로만 채운다(JS 중괄호와 충돌하지 않게).
+# Template tokens like __GRAPH_DATA__ are filled with str.replace, since format() would trip on JS braces.
 _TEMPLATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "subgraph_template.html")
 
 
@@ -18,7 +18,7 @@ def _html_template():
         return f.read()
 
 
-HTML_SOURCE_LIMIT = 20000   # HTML 상세 패널에 싣는 노드 소스 최대 길이(문자)
+HTML_SOURCE_LIMIT = 20000   # max chars of node source in the HTML detail panel
 
 
 def build_output(target_funcs, nodes, edges, roles, jelly, sources, edge_sites, param_map=None, make_html=True,
@@ -79,7 +79,7 @@ def build_output(target_funcs, nodes, edges, roles, jelly, sources, edge_sites, 
     if not make_html:
         return None, graph_data
 
-    # 번들 전체를 감싼 래퍼 노드는 소스가 수 MB 라 HTML 에는 상한까지만 싣는다.
+    # Wrapper nodes around a whole bundle can be several MB of source, so truncate for HTML.
     html_nodes = []
     for n in graph_data["nodes"]:
         src = n.get("source") or ""
@@ -106,7 +106,7 @@ def compact_source(src, limit=1200):
 
 
 def build_llm_payload(target_funcs, graph_data):
-    """LLM 증거 패키지. 복호화 후보는 하나로 줄이지 않고 모두 싣는다."""
+    """All decrypt candidates are included, not just the top one."""
     flow = graph_data.get("flow_summary", {})
     nodes_by_id = {node["id"]: node for node in graph_data.get("nodes", [])}
     main_ids = flow.get("main_node_ids") or []
@@ -138,7 +138,7 @@ def build_llm_payload(target_funcs, graph_data):
         (edge.get("caller"), edge.get("callee")): edge
         for edge in graph_data.get("edges", [])
     }
-    # 간선은 {caller, callee} 만 두고 호출 지점은 main_call_sites 에 한 번만 싣는다
+    # Edges carry only {caller, callee}; call sites go once into main_call_sites
     compact_edges = []
     compact_call_sites = {}
     for edge in main_edges:
@@ -150,7 +150,7 @@ def build_llm_payload(target_funcs, graph_data):
         sites = full.get("call_sites")
         if sites:
             compact_call_sites[f"{caller}->{callee}"] = sites
-    # 다른 필드에서 다시 얻을 수 있는 값(missing_roles, paths, edges 등)은 뺀다
+    # Drop fields derivable from others (missing_roles, paths, edges, ...)
     decrypt_candidates = [{
         "rank": candidate.get("rank"),
         "decrypt_function_id": candidate.get("decrypt_function_id"),

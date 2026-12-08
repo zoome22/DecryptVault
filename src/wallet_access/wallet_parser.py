@@ -1,6 +1,6 @@
-"""Chrome 확장 저장소(storage.local, IndexedDB)를 {저장 키: 값} 으로 읽는다.
+"""Read Chrome extension storage (storage.local, IndexedDB) as {storage key: value}.
 
-vault 레코드를 고르는 건 생성 복호화기 몫이다."""
+Picking the vault record out of it is the generated decryptor's job."""
 
 import base64
 import contextlib
@@ -30,10 +30,10 @@ _REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 
 
 def _bundled_user_data_roots():
-    """확장 미설치 PC 용으로 repo 에 함께 둔 User Data 폴더들.
+    """User Data folders bundled with the repo, for machines without the extension installed.
 
-    JELLY_VAULT_DIR → <repo>/vault_transfer → <repo>/vault 순. 각 폴더는 .../Google/Chrome/User Data
-    트리를 담았거나 User Data 디렉터리 자체일 수 있다."""
+    Checked in order: JELLY_VAULT_DIR, <repo>/vault_transfer, <repo>/vault. Each one either holds a
+    .../Google/Chrome/User Data tree or is a User Data directory itself."""
     roots = []
     env = os.environ.get("JELLY_VAULT_DIR", "").strip()
     cands = ([env] if env else []) + [os.path.join(_REPO, "vault_transfer"), os.path.join(_REPO, "vault")]
@@ -44,7 +44,7 @@ def _bundled_user_data_roots():
         if os.path.isdir(ud):
             roots.append(ud)
         elif os.path.isdir(os.path.join(base, "Default")) or glob.glob(os.path.join(base, "Profile*")):
-            roots.append(base)   # base 자체가 User Data 디렉터리
+            roots.append(base)   # base is the User Data directory itself
     return roots
 
 
@@ -55,7 +55,7 @@ def _profiles(user_data=None):
 
 
 def _resolve_ext_id(wallet_or_id):
-    """지갑명이면 EXT_IDS 로, 아니면 그 자체를 확장 ID 로 본다(임의 확장 범용)."""
+    """Map a wallet name through EXT_IDS. Anything else is taken as an extension ID."""
     w = (wallet_or_id or "").lower()
     return EXT_IDS.get(w, wallet_or_id)
 
@@ -70,9 +70,10 @@ def _dir_candidates(ext_id, prof):
 
 
 def storage_dirs(wallet_or_id, user_data=None):
-    """확장이 storage 를 둔 모든 LevelDB 디렉터리 [(kind, path)] (두 백엔드 × 모든 프로필).
+    """Every LevelDB directory holding the extension's storage, as [(kind, path)].
 
-    user_data 를 주지 않았고 로컬 Chrome 에서 못 찾으면 repo 에 함께 둔 vault 폴더로 폴백한다."""
+    Covers both backends and all profiles. Without user_data, falls back to the vault folders bundled
+    with the repo when local Chrome has nothing."""
     ext_id = _resolve_ext_id(wallet_or_id)
 
     def _scan(user_datas):
@@ -86,33 +87,33 @@ def storage_dirs(wallet_or_id, user_data=None):
 
 
 def storage_dir(wallet_or_id, user_data=None):
-    """storage_dirs 의 첫 디렉터리(storage.local 이 IndexedDB 보다 앞)."""
+    """First of storage_dirs. storage.local comes before IndexedDB."""
     dirs = storage_dirs(wallet_or_id, user_data)
     return dirs[0][1] if dirs else None
 
 
 def read_records(wallet_or_id, user_data=None):
-    """확장의 모든 LevelDB (key, value) 레코드(두 백엔드, 모든 프로필 병합)."""
+    """All LevelDB (key, value) records for the extension, merged across both backends and all profiles."""
     recs = [r for _kind, d in storage_dirs(wallet_or_id, user_data) for r in L.read_leveldb(d)]
     if not recs:
-        raise FileNotFoundError(f"{wallet_or_id} storage 를 찾지 못함 "
-                                "(미설치이거나 다른 프로필/브라우저)")
+        raise FileNotFoundError(f"{wallet_or_id} storage not found "
+                                "(not installed, or another profile/browser)")
     return recs
 
 
 def extract_generic(wallet_or_id, extractor_path, user_data=None):
-    """등록된 생성 추출기(extractorlib 기반)로 저장 레코드에서 vault record 를 만든다."""
+    """Build the vault record from stored records with a registered generated extractor."""
     from decryptors.generated_runner import EXTRACTOR, load_path
     return load_path(extractor_path, EXTRACTOR)(read_records(wallet_or_id, user_data),
                                                 _resolve_ext_id(wallet_or_id))
 
 
 _JSON_DEC = json.JSONDecoder()
-_EMBED_SCAN_LIMIT = 2000      # 한 값에서 꺼낼 내장 JSON 객체 최대 수
+_EMBED_SCAN_LIMIT = 2000      # max embedded JSON objects pulled from one value
 
 
 def _unwrap(v, depth=0):
-    """JSON 문자열을 끝까지 풀고, 사전, 목록 안의 JSON 문자열도 재귀로 푼다."""
+    """Decode nested JSON strings fully, recursing into dicts and lists."""
     if depth > 8:
         return v
     if isinstance(v, str):
@@ -131,7 +132,7 @@ def _unwrap(v, depth=0):
 
 
 def _embedded_json(text):
-    """JSON 이 아닌 값(예: IndexedDB 직렬화)에서 '{' 로 시작하는 JSON 객체들을 꺼낸다."""
+    """Pull JSON objects starting at '{' out of a non-JSON value, such as IndexedDB serialization."""
     out, i, n = [], 0, 0
     while n < _EMBED_SCAN_LIMIT:
         i = text.find("{", i)
@@ -151,14 +152,14 @@ def _embedded_json(text):
 
 
 def storage_record(wallet_or_id, user_data=None):
-    """확장 저장소 전체 → {저장 키: 값}."""
+    """Whole extension storage as {storage key: value}."""
     out = {}
     for k, v in read_records(wallet_or_id, user_data):
         if not v:
             continue
         key = k.decode("latin-1", "replace")
         if not key.isprintable():
-            key = "".join(ch for ch in key if ch.isprintable())   # IndexedDB UTF-16 키 등
+            key = "".join(ch for ch in key if ch.isprintable())   # e.g. IndexedDB UTF-16 keys
         text = v.decode("utf-8", "replace") if isinstance(v, (bytes, bytearray)) else str(v)
         try:
             val = _unwrap(json.loads(text))
@@ -167,7 +168,7 @@ def storage_record(wallet_or_id, user_data=None):
             if not found:
                 continue
             val = found[0] if len(found) == 1 else found
-        if key in out:                               # 같은 키의 다른 판(LevelDB 로그, 테이블)
+        if key in out:                               # another version of the same key (LevelDB log vs table)
             if val in [x for k2, x in out.items() if k2 == key or k2.startswith(key + "#")]:
                 continue
             n = 2
@@ -178,8 +179,8 @@ def storage_record(wallet_or_id, user_data=None):
     return out
 
 
-# 값은 밖으로 내보내지 않고 길이와 형식 이름만 낸다. 짧은 값은 낱말("scrypt" 등)과 구분되지 않아
-# 판정하지 않고, 문법상 여러 형식이 맞으면 하나를 고르지 않고 모두 적는다.
+# Values never leave; only length and format names do. Short values can't be told apart from words
+# like "scrypt", so they get no format. If several formats match syntactically, list them all.
 _FORMAT_MIN_LEN = 16
 _B58_ALPHABET = frozenset("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
 _HEX_RE = re.compile(r"(?:0x)?[0-9a-fA-F]+")
@@ -192,7 +193,7 @@ _B64_NOPAD_RE = re.compile(r"[A-Za-z0-9+/]+")
 
 
 def value_format(s):
-    """s 가 문법상 맞는 형식 이름들을 '|' 로 이어 돌려준다(문자 집합이 좁은 순). 짧으면 None."""
+    """'|'-joined names of the formats s matches, narrowest charset first. None if s is too short."""
     if len(s) < _FORMAT_MIN_LEN:
         return None
     if _NUM_RE.fullmatch(s):
@@ -216,8 +217,8 @@ def value_format(s):
             base64.urlsafe_b64decode(unpadded + "=" * (-len(unpadded) % 4))
             fmts.append("base64url")
     elif not fmts and _B64_NOPAD_RE.fullmatch(s) and len(s) % 4 != 1:
-        # 패딩 없는 base64: 영숫자 문자열은 거의 모두 문법상 맞으므로, 위의 어느 형식으로도 읽히지
-        # 않을 때만(예: + / 가 있거나 base58 알파벳 밖 글자 0, O, I, l 포함) 후보로 적는다.
+        # Almost any alphanumeric string is valid unpadded base64, so only list it when nothing above
+        # matched (e.g. it has + or /, or 0, O, I, l from outside the base58 alphabet).
         fmts.append("base64-nopad")
     if fmts and _LETTERS_RE.fullmatch(s):
         fmts.append("text")
@@ -225,7 +226,7 @@ def value_format(s):
 
 
 def shape(o, depth=0):
-    """비밀 값 없이 구조만 남긴다. 문자열은 str(길이) 또는 str(길이,형식)."""
+    """Structure only, no secret values. Strings become str(len) or str(len,format)."""
     if isinstance(o, dict):
         if depth >= 4:
             return "{…}"
@@ -239,7 +240,7 @@ def shape(o, depth=0):
 
 
 def available(user_data=None):
-    """설치되어 vault 를 찾을 수 있는 지갑 목록."""
+    """Wallets that are installed and have a findable vault."""
     out = []
     for w in EXT_IDS:
         with contextlib.suppress(Exception):
@@ -253,6 +254,6 @@ if __name__ == "__main__":
         print(json.dumps(shape(storage_record(sys.argv[1])), ensure_ascii=False, indent=2))
     else:
         wallets = available()
-        print("설치된 지갑:", wallets)
+        print("installed wallets:", wallets)
         for w in wallets:
             print(f"  {w:10s} {storage_dir(w)}")

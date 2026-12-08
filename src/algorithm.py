@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""복호화 흐름을 수식형 알고리즘 식으로 정리한다.
+"""Turn a decryption flow into algorithm expressions.
 
-증거 우선순위: 단계 서술 > 생성 복호화기 코드 > 후보 crypto_parameters."""
+Evidence priority: stage text > generated decryptor code > candidate crypto_parameters."""
 from __future__ import annotations
 
 import contextlib
@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 from typing import Any, Iterable
 
-# (표시명, 정규식). secretbox 는 NaCl XSalsa20-Poly1305
+# (display name, regex). secretbox is NaCl XSalsa20-Poly1305.
 _KDF_VOCAB = [
     ("Argon2id", r"argon2[-_ ]?id"), ("Argon2i", r"argon2[-_ ]?i\b"),
     ("Argon2d", r"argon2[-_ ]?d\b"), ("Argon2", r"argon2"),
@@ -26,13 +26,13 @@ _CIPHER_VOCAB = [
 ]
 _MAC_VOCAB = [("keccak256", r"keccak|sha3"), ("HMAC", r"hmac")]
 _HASH_VOCAB = [("SHA256", r"sha[-_ ]?256"), ("SHA512", r"sha[-_ ]?512"), ("SHA1", r"sha[-_ ]?1\b")]
-# PBKDF2 의 PRF 로 쓰인 HMAC 은 MAC 이 아니다.
+# HMAC used as the PBKDF2 PRF is not a MAC.
 _PRF_HMAC = re.compile(r"pbkdf2[-_ ]?hmac|prf['\"]?\s*[:=]\s*['\"]?hmac", re.I)
 
-# KDF 비용 인자: (표시 기호, 증거 이름 별칭). RFC 8018, 7914, 9106.
+# KDF cost args: (display symbol, aliases in evidence). RFC 8018, 7914, 9106.
 _KDF_ARGS = {
     "PBKDF2": [("iterations", ("iterations", "c"))],
-    # 엔진은 scrypt 의 r, p 를 r_param, p_param 으로 기록한다.
+    # The engine records scrypt r, p as r_param, p_param.
     "scrypt": [("N", ("n",)), ("r", ("r", "r_param")), ("p", ("p", "p_param"))],
     "Argon2": [("t", ("t", "iterations")), ("m", ("m",)), ("p", ("p", "parallelism"))],
 }
@@ -52,7 +52,7 @@ def _find(vocab, text: str) -> list[str]:
             if shown not in out:
                 out.append(shown)
 
-    # 더 구체적인 이름이 있으면 일반 이름은 뺀다(AES-GCM vs AES-256-GCM, Argon2 vs Argon2id).
+    # Drop a generic name when a more specific one is present (AES-GCM vs AES-256-GCM, Argon2 vs Argon2id).
     has_argon_variant = any(x.startswith("Argon2") and x != "Argon2" for x in out)
     return [n for n in out
             if not (n == "Argon2" and has_argon_variant)
@@ -72,7 +72,7 @@ def _slot(tiers: Iterable[str], vocab, *, mac: bool = False) -> list[str]:
 
 
 def _params(cls: dict[str, Any]) -> tuple[set[str], dict[str, str], list[int]]:
-    """crypto_parameters → (레코드에서 읽는 이름, 소스 고정값, 키 분할)."""
+    """crypto_parameters → (names read from the record, literal values in source, key split)."""
     runtime: set[str] = set()
     literal: dict[str, str] = {}
     key_slice: list[int] = []
@@ -88,7 +88,7 @@ def _params(cls: dict[str, Any]) -> tuple[set[str], dict[str, str], list[int]]:
             else:
                 literal.setdefault(name, str(val))
         elif prov == "scope-const" and re.fullmatch(r"\d+", str(val or "")):
-            # 모듈 상수로 해결된 숫자도 소스 고정값이다.
+            # A number resolved from a module constant is a literal too.
             literal.setdefault(name, str(val))
     return runtime, literal, key_slice
 
@@ -121,7 +121,7 @@ def evidence(cls: dict[str, Any] | None = None, *, verified_texts: Iterable[str]
 
 
 def _arg(sym: str, aliases: Iterable[str], ev: dict) -> tuple[str, str]:
-    """(표시, 출처). 출처는 record | literal | missing."""
+    """(shown, source). source is record | literal | missing."""
     for a in aliases:
         if a in ev["runtime"]:
             return a, "record"
@@ -161,20 +161,20 @@ def _suffix(name: str, i: int, n: int) -> str:
 
 
 def compose(ev: dict[str, Any], stages: int = 1) -> list[str]:
-    """증거 → 알고리즘 식 목록. stages 가 2 이상이면 앞 평문을 다음 단계의 비밀 입력으로 잇는다."""
+    """Evidence → expression lines. With stages >= 2, each plaintext is the next stage's secret."""
     stages = max(1, int(stages or 1))
     kdfs, ciphers, macs = ev["kdf"], ev["cipher"], ev["mac"]
     cipher = ciphers[0] if len(ciphers) == 1 else ""
     mac = macs[0] if macs else ""
-    # 검증 단계는 있는데 MAC 이름을 모르면 generic MAC 기호로 둔다.
+    # A verify step with no known MAC name gets the generic MAC symbol.
     mac_present = bool(ev.get("mac_present")) or bool(mac)
     nonce = _nonce_name(cipher)
     authenticated = mac_present or "GCM" in cipher or "Poly1305" in cipher
-    # AEAD 는 태그가 인증을 겸하므로 별도 MAC 줄이나 필드를 두지 않는다.
+    # AEAD tags already authenticate; no separate MAC line or field.
     if "GCM" in cipher or "Poly1305" in cipher:
         mac, mac_present = "", False
 
-    # [a:b] 분할 증거가 있으면 앞쪽은 암호 키, 분할 구간은 MAC 키.
+    # With [a:b] split evidence, the front is the cipher key and the slice is the MAC key.
     ks = ev["key_slice"]
     split = len(ks) >= 2 and 0 < ks[0] < ks[1] and mac_present
 
@@ -188,7 +188,7 @@ def compose(ev: dict[str, Any], stages: int = 1) -> list[str]:
     if dk_src == "record":
         cost_record.append(dk)
 
-    # 레코드에도 소스에도 없는 비용 인자는 태그/MAC 이 있으면 argmax 선택 식으로 드러낸다.
+    # Cost args found in neither record nor source become an argmax over the tag/MAC check, if there is one.
     def _missing(k: str) -> list[str]:
         return [sym for sym, aliases in _KDF_ARGS.get(_kdf_family(k), [])
                 if _arg(sym, aliases, ev)[1] == "missing"]
@@ -251,7 +251,7 @@ def compose(ev: dict[str, Any], stages: int = 1) -> list[str]:
 
 
 def _align(lines: list[str]) -> list[str]:
-    """단일 대입문의 좌변 폭을 맞춘다. == 술어식과 다중 대입은 그대로 둔다."""
+    """Pad the left side of single assignments to one width. == checks and multi-assignments are left alone."""
     def single(ln):
         return " = " in ln and " == " not in ln and "," not in ln.split(" = ", 1)[0]
     width = max((len(ln.split(" = ", 1)[0]) for ln in lines if single(ln)), default=0)
@@ -273,22 +273,22 @@ def _runner_texts(cls: dict[str, Any]) -> list[str]:
 
 
 def from_classification(cls: dict[str, Any]) -> list[str]:
-    """candidate_evidence 결과(generated_path 포함) → 알고리즘 식 목록."""
+    """cls is a candidate_evidence result; its generated_path, if any, is read as decryptor code."""
     return compose(evidence(cls, runner_texts=_runner_texts(cls)))
 
 
 def for_flow(flow: dict[str, Any], base, pkg: dict[str, Any] | None = None) -> list[str]:
-    """검증 흐름 dict → 알고리즘 식 목록. pkg 가 없으면 inputs.llm_json 에서 읽는다."""
+    """Verified flow dict → expression lines. Without pkg, the package is loaded from inputs.llm_json."""
     base = Path(base)
     stages = flow.get("stages") or []
-    # 암호 프리미티브를 가리키는 decrypt 단계만 센다. prehash, handoff 를 decrypt 로 적은 단계까지
-    # 세면 없는 암호문 계층이 생긴다.
+    # Count only decrypt stages that name a cipher. Prehash or handoff steps labeled decrypt
+    # would add ciphertext layers that do not exist.
     n_decrypt = sum(1 for s in stages if s.get("kind") == "decrypt"
                     and _find(_CIPHER_VOCAB, " ".join(str(s.get(k, "")) for k in ("title", "subtitle", "evidence"))))
     verified = [f"{s.get('title', '')} {s.get('subtitle', '')}" for s in stages
                 if s.get("kind") != "codify"]
     verified.append(str(flow.get("scheme") or ""))
-    # 마지막이 아닌 verify 단계는 별도 MAC 검증이다.
+    # A verify stage before the last one is a separate MAC check.
     last_i = len(stages) - 1
     mac_present = any(s.get("kind") == "verify" and i != last_i for i, s in enumerate(stages))
 
@@ -320,12 +320,12 @@ def for_flow(flow: dict[str, Any], base, pkg: dict[str, Any] | None = None) -> l
 
 if __name__ == "__main__":
     demos = {
-        "PBKDF2 + AES-GCM, 반복수 레코드 저장": dict(
+        "PBKDF2 + AES-GCM, iterations in the record": dict(
             kdf=["pbkdf2"], cipher=["aes-gcm"],
             crypto_parameters=[{"name": "hash", "provenance": "literal", "value": "SHA-256"},
                                {"name": "dklen", "provenance": "literal", "value": "256"},
                                {"name": "iterations", "provenance": "runtime", "value": "x.iterations"}]),
-        "PBKDF2 + AES-GCM, 반복수 없음": dict(
+        "PBKDF2 + AES-GCM, no iterations": dict(
             kdf=["pbkdf2"], cipher=["aes-gcm"],
             crypto_parameters=[{"name": "hash", "provenance": "literal", "value": "SHA-256"}]),
         "Argon2id + AES-CBC": dict(kdf=["argon2id"], cipher=["aes-cbc"]),

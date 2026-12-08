@@ -140,7 +140,7 @@ body.light [style*="color:#9db2ff"] { color:#2f4fc4 !important; }
 body.light [style*="background:#243056"] { background:#e6ecff !important; }
 body.light [style*="color:#4ecb7a"] { color:#1e7a44 !important; }
 body.light [style*="background:#1a3a2a"] { background:#e5f6ec !important; }
-/* SVG 는 CSS 가 d3 의 presentation attribute 보다 우선하므로 여기서 덮어쓴다 */
+/* CSS beats d3's presentation attributes on SVG, so override here */
 body.light .link { stroke:#c3c9d6; }
 body.light .link.core { stroke:#e67e22; }
 body.light .link.candidate, body.light .link.hl { stroke:#3b5bdb; }
@@ -186,12 +186,12 @@ body.light .lbl-id { fill:#6b7285; }
   <div id="sidebar">
     <div id="candidate-panel">
       <div id="candidate-header"><span class="candidate-title">Decrypt candidate ranking</span><span id="candidate-mode" class="candidate-mode">LLM MAIN</span></div>
-      <div class="candidate-help">후보를 누르면 해당 후보의 노드 집합만 강조합니다. <b>LLM main input</b> 버튼은 실제 패키지의 main_nodes/main_edges 범위를 표시합니다.</div>
+      <div class="candidate-help">Click a candidate to highlight its nodes. <b>LLM main input</b> shows the main_nodes/main_edges that go into the package.</div>
       <div id="candidate-list"></div>
     </div>
-    <div id="filter-box"><input type="text" id="search" placeholder="func / file / role / source 검색..."></div>
+    <div id="filter-box"><input type="text" id="search" placeholder="search func / file / role / source..."></div>
     <div id="sidebar-header">Node detail</div>
-    <div id="node-detail"><div class="placeholder">노드를 클릭하면 상세정보가 표시됩니다</div></div>
+    <div id="node-detail"><div class="placeholder">Click a node for details</div></div>
   </div>
 </div>
 <div class="tooltip" id="tip"></div>
@@ -228,7 +228,7 @@ const IN_EDGES = new Map(), OUT_EDGES = new Map(), EDGE_BY_KEY = new Map();
   EDGE_BY_KEY.set(`${e.caller}->${e.callee}`, e);
 });
 
-// 표시 그래프에서 KDF seed까지의 최단 무방향 hop. -1은 seed와 분리된 컴포넌트다.
+// shortest undirected hops to a KDF seed in the display graph; -1 means not connected to a seed
 const SEED_LEVEL = new Map();
 const seedQueue = (RAW.nodes || []).filter(n => n.is_seed).map(n => n.id);
 seedQueue.forEach(id => SEED_LEVEL.set(id, 0));
@@ -302,7 +302,7 @@ const defs = svg.append('defs');
 });
 
 const root = svg.append('g');
-// zoom 동작을 하나만 공유해야 Reset/포커스 이동이 그래프 레이어에 반영된다.
+// one shared zoom behavior, so Reset and focus moves apply to the graph layer
 const zoom = d3.zoom().scaleExtent([0.03,5]).on('zoom', e => root.attr('transform', e.transform));
 svg.call(zoom);
 
@@ -380,7 +380,7 @@ function mainMarker(d) {
   return FLOW_EDGE_KEYS.has(edgeKey(d)) ? 'url(#arrow-main)' : 'url(#arrow)';
 }
 
-// 논문 그림용 계층 배치: caller→callee 를 왼쪽→오른쪽 열로 고정한다.
+// layered layout for paper figures: caller -> callee runs left to right
 function layoutPaperNodes(nodes, edges) {
   const ids=new Set(nodes.map(n=>n.id));
   const outs=new Map(nodes.map(n=>[n.id,[]]));
@@ -402,7 +402,7 @@ function layoutPaperNodes(nodes, edges) {
       else if(next<level.get(nb)){level.set(nb,next);}
     });
   }
-  // 순환 때문에 root에서 도달하지 못한 SCC는 마지막 열 뒤에 안정적으로 배치한다.
+  // SCCs unreachable from a root because of cycles go after the last column
   let maxLevel=Math.max(0,...level.values());
   nodes.filter(n=>!level.has(n.id)).sort((a,b)=>(+a.id)-(+b.id)).forEach(n=>level.set(n.id,++maxLevel));
   const columns=new Map();
@@ -487,7 +487,7 @@ function buildGraph(nodes, edges) {
     .force('link', d3.forceLink(links).distance(getLd()).strength(0.5))
     .force('charge', d3.forceManyBody().strength(getCh()))
     .force('center', d3.forceCenter(W/2, H/2))
-    // 약한 중심 인력: 서로 연결되지 않은 컴포넌트가 화면 밖 수천 px 로 흩어지지 않게 한다
+    // weak pull to the center keeps disconnected components on screen
     .force('x', d3.forceX(W/2).strength(0.06))
     .force('y', d3.forceY(H/2).strength(0.06))
     .force('col', d3.forceCollide(22))
@@ -645,7 +645,7 @@ function showDetail(d) {
     </div>`
   ).join('');
 
-  // traced: {arg_i: [{name, value, provenance, from}, ...]} — 인자마다 호출부가 여럿일 수 있다
+  // traced: {arg_i: [{name, value, provenance, from}, ...]}, one entry per call site
   const tracedRows = Object.entries(d.traced||{}).flatMap(([k,recs]) =>
     (Array.isArray(recs) ? recs : [recs]).slice(0, 6).map(v =>
     `<div style="display:flex;gap:8px;margin-bottom:3px;font-size:11px">
@@ -690,7 +690,7 @@ function esc(s) { return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>
 function enterPaperMode(cand, figureTitle='Vault decryption subgraph') {
   if (!cand) return;
   PAPER_MODE=true;
-  // closure 에는 decrypt 경로와 무관한 가지가 섞일 수 있어 후보의 핵심 paths 합집합만 그린다.
+  // closure can include branches off the decrypt path, so draw only the union of the candidate's paths
   const corePaths=(cand.paths||[]).filter(p=>Array.isArray(p)&&p.length);
   const coreNodes=new Set(corePaths.flat());
   const coreEdges=new Set();
@@ -811,7 +811,7 @@ document.getElementById('btn-toggle-detail').onclick = function() {
 };
 window.addEventListener('resize', relayout);
 
-// 테마: 생성 시 기본값(--theme) < URL ?theme= 순으로 정한다. 버튼으로 실행 중 전환.
+// theme: --theme at build time, overridden by ?theme=, toggled by the button
 function applyTheme(t) {
   const light = t === 'light';
   document.body.classList.toggle('light', light);
@@ -831,7 +831,7 @@ if (paperCand) {
   enterPaperMode(paperCand, query.get('figure_title')||`Vault decryption subgraph · func ${paperFunc}`);
 } else {
   buildGraph(RAW.nodes.map(n=>({...n})), RAW.edges);
-  // 첫 화면은 LLM 패키지에 실제로 들어가는 main_nodes/main_edges 범위를 강조한다.
+  // start by highlighting the main_nodes/main_edges that go into the LLM package
   restoreMainHighlight();
 }
 </script>

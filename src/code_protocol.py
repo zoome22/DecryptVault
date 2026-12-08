@@ -1,6 +1,6 @@
-"""코드 작성 지시문(c3). 선택 응답, 흐름 소스, cryptolib 호출 형태, record 구조를 넣는다.
+"""Code-writing prompt (c3): selection response, flow sources, cryptolib signatures and record shape.
 
-스킴 템플릿이나 기본값은 넣지 않는다."""
+No scheme templates or default values go in."""
 from __future__ import annotations
 
 import json
@@ -11,7 +11,7 @@ from selection_protocol import EN, callee_map, code_of, edges, flow_functions, n
 
 VERSION = "c3-en" if EN else "c3"
 
-# src/decryptors/cryptolib.py 의 호출 형태. 실행 환경에 전역으로 주어진다.
+# Signatures from src/decryptors/cryptolib.py, provided as globals at run time.
 _PRIMITIVES_KO = """- 인코딩: as_bytes(x), from_b64(s), from_b58(s), from_hex(s), to_utf8(b)
 - KDF: pbkdf2(password, salt, iterations, dklen, hash), scrypt(password, salt, n, r, p, dklen), argon2id(password, salt, time_cost, memory_cost, parallelism, dklen)
 - 복호화: aes_gcm_decrypt(key, iv, data, aad=None), aes_ctr_decrypt(key, iv, data), aes_cbc_decrypt(key, iv, data, unpad=True), chacha20poly1305_decrypt(key, nonce, data), secretbox_open(key, nonce, ciphertext)
@@ -95,8 +95,8 @@ _TEMPLATE_EN = """Code-writing instruction ({VERSION})
 TEMPLATE = _TEMPLATE_EN if EN else _TEMPLATE_KO
 
 
-# 번들 밖(WASM) 구현이라 소스로는 의미가 드러나지 않는 API. 지갑이 아니라 API 이름으로 판정하고,
-# 의미는 trustwallet/wallet-core 공개 소스 기준이다. {1} 은 SHA 비트수로 치환된다.
+# APIs implemented outside the bundle (WASM), so the source does not show what they do. Matched by
+# API name, not wallet; semantics are from the public trustwallet/wallet-core source. {1} becomes the SHA size.
 _PBKDF2_RE = re.compile(r"\.PBKDF2\.hmacSha(512|256)\s*\(")
 _HEX_ENC_RE = re.compile(r"\.HexCoding\.encode\s*\(")
 _HEX_DEC_RE = re.compile(r"\.HexCoding\.decode\s*\(")
@@ -131,7 +131,7 @@ _BOUNDARY_API_NOTES_EN: tuple[tuple[re.Pattern[str], str], ...] = (
 BOUNDARY_API_NOTES = _BOUNDARY_API_NOTES_EN if EN else _BOUNDARY_API_NOTES_KO
 
 
-# record 구조에 wallet_parser.value_format 의 str(길이,형식) 표기가 있으면 [4] 제목에 설명을 붙인다.
+# If the record shape uses wallet_parser.value_format's str(length,format) notation, explain it in the [4] heading.
 FORMAT_TAG = re.compile(r'"str\(\d+,[a-z0-9|-]+\)"')
 _FORMAT_NOTE_KO = ("; 문자열은 str(길이,형식) — 형식은 값의 문자 집합·길이로 본 문법상 후보이고 여럿이면 "
                    "'|'로 모두 적었다. base64 는 패딩까지 맞을 때만 적고, 패딩 없는 base64 는 다른 형식으로 "
@@ -159,7 +159,7 @@ _SHAPE_TRIM_NOTE = (", only objects that have a field named by the analysis"
 
 
 def boundary_api_notes(codes: dict[str, str]) -> list[str]:
-    """소스에 호출이 보이는 번들 밖 API 의 의미 메모. 끝에 호출한 func id 를 붙인다."""
+    """Notes for out-of-bundle APIs called in the sources, each ending with the calling func ids."""
     notes: dict[str, list[str]] = {}
     for fid, code in codes.items():
         for pat, text in BOUNDARY_API_NOTES:
@@ -172,7 +172,8 @@ def boundary_api_notes(codes: dict[str, str]) -> list[str]:
 
 def flow_sources(pkg: dict[str, Any], cand: dict[str, Any] | None, func_id: str,
                  cited: set[str]) -> tuple[str, list[str]]:
-    """선택 후보의 흐름 함수와 분석이 가리킨 함수 가운데 패키지에 소스가 있는 것의 [2] 절과 id 목록."""
+    """[2] section text and id list. Covers the candidate's flow functions plus those the analysis
+    cited, limited to ones with source in the package."""
     fid = str(func_id)
     byid = nodes_by_id(pkg)
     el = edges(pkg)
@@ -193,10 +194,10 @@ _TOKEN = re.compile(r"[A-Za-z_$][\w$]*")
 
 
 def trim_shape(shape: Any, text: str) -> Any | None:
-    """record 구조에서 분석이 이름을 든 필드를 가진 객체만 경로째 남긴다(없으면 None).
+    """Keep only objects (with their paths) that have fields named in the analysis. None if none match.
 
-    키가 둘 이상 나오거나, 하나 나오고 경로에 분석의 4자 이상 낱말이 있으면 남긴다. 하위 객체는
-    분석이 이름을 든 키가 있을 때만 펼치고 아니면 {…}로 접는다.
+    An object is kept if two or more of its keys appear in the analysis, or one does and its path contains a
+    4+ char word from the analysis. Sub-objects are expanded only if they hold a named key, else folded to {…}.
     """
     words = {w.lower() for w in _TOKEN.findall(text or "")}
     long_words = {w for w in words if len(w) >= 4}
@@ -227,7 +228,7 @@ def trim_shape(shape: Any, text: str) -> Any | None:
 def build_prompt(*, func_id: str, response: str, shape: Any | None = None,
                  pkg: dict[str, Any] | None = None, cand: dict[str, Any] | None = None,
                  cited: set[str] | None = None) -> str:
-    """pkg 가 없으면 [2]에, shape 가 없으면 [4]에 그 사실을 적는다."""
+    """Without pkg, [2] says so; without shape, [4] says so."""
     flow_txt = flow_sources(pkg, cand, func_id, cited or set())[0] if pkg else _NO_EVIDENCE_PKG
     note = ""
     if shape is None:

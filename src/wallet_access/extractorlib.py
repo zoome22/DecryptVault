@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""생성 추출기 extract(records, ext_id) 가 쓰는 LevelDB 레코드 헬퍼.
+"""LevelDB record helpers for generated extractors, extract(records, ext_id).
 
-records 는 leveldb_reader 가 준 [(key_bytes, value_bytes), ...] 그대로다. generated_runner 의
-allowlist 가 이 모듈과 re 등 몇 개뿐이라, 여기에는 지갑과 무관한 일반 연산만 둔다.
+records is the [(key_bytes, value_bytes), ...] list from leveldb_reader, unchanged. The generated_runner
+allowlist is just this module, re and a few others, so keep only wallet-agnostic helpers here.
 """
 from __future__ import annotations
 
@@ -17,12 +17,12 @@ def _as_text(b) -> str:
 
 
 def records_blob(records: Iterable) -> str:
-    """모든 레코드의 key, value 를 \\x00 로 이어붙인 latin-1 텍스트(regex 추출용)."""
+    """All keys and values joined with \\x00 as latin-1 text, for regex extraction."""
     return "\x00".join(_as_text(x) for k, v in records for x in (k, v) if x)
 
 
 def iter_records(records: Iterable) -> Iterator[tuple[str, str]]:
-    """(key, value) 를 latin-1 문자열로 하나씩. 삭제 레코드(value None)는 건너뛴다."""
+    """Yield (key, value) as latin-1 strings. Skips deletions (value None)."""
     for k, v in records:
         if v is None:
             continue
@@ -30,12 +30,12 @@ def iter_records(records: Iterable) -> Iterator[tuple[str, str]]:
 
 
 def find_by_key(records: Iterable, needle: str) -> list[str]:
-    """키명에 needle 이 들어간 레코드들의 value 문자열 목록."""
+    """Values of records whose key contains needle."""
     return [v for k, v in iter_records(records) if needle in k]
 
 
 def unescape_json(s: str) -> Any:
-    """이스케이프된 JSON 문자열(확장이 storage 에 넣은 `"{\\"a\\":..}"` 형태)을 파싱."""
+    """Parse escaped JSON, the `"{\\"a\\":..}"` form extensions write to storage."""
     return json.loads(s.encode("latin-1", "replace").decode("unicode_escape"))
 
 
@@ -44,7 +44,7 @@ def loads(s: str) -> Any:
 
 
 def to_int_array(s: str) -> list[int]:
-    """'12,34,56' → [12,34,56] (IndexedDB 가 바이트를 정수 배열로 저장한 경우)."""
+    """'12,34,56' to [12,34,56], for bytes IndexedDB stored as an int array."""
     return [int(x) for x in s.replace(" ", "").split(",") if x != ""]
 
 

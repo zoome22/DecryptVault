@@ -1,4 +1,4 @@
-"""이름 보존 래퍼·콜백 인자·DI 주입 간선 복원과 호출 지점 맵."""
+"""Recover name-wrapper, callback-argument and DI-injection edges; build the call site map."""
 
 import bisect
 import re
@@ -17,14 +17,14 @@ from .sources import (
 )
 from .trace import extract_call_args, get_callsite_snippet
 
-# Jelly 가 잇지 못한 호출 두 가지를 소스 문법으로 복원한다. 이미 있는 간선은 더하지 않는다.
+# Two kinds of calls Jelly misses, recovered from source syntax. Existing edges are not re-added.
 #
-#   이름 보존 래퍼  esbuild 의 H = (a, b) => D(a, "name", {…}) (D = Object.defineProperty) 는 첫 인자를
-#                   그대로 돌려주므로 V = H(<함수 리터럴>, "…") 의 V(…) 은 그 함수의 호출이다. Jelly 는
-#                   defineProperty 의 반환값을 따라가지 않는다. V 가 파일에서 한 번만 대입되고 다시
-#                   묶이지 않을 때만 잇는다.
-#   콜백 인자      호출자가 없는 함수 리터럴이 다른 호출의 인자(f(…, x => …))이면 f 를 부르는 쪽에서
-#                   그 콜백으로 간선을 더한다.
+#   name wrapper    esbuild's H = (a, b) => D(a, "name", {…}) (D = Object.defineProperty) returns its
+#                   first argument, so with V = H(<function literal>, "…"), V(…) calls that function.
+#                   Jelly doesn't follow defineProperty's return value. Linked only when V is assigned
+#                   once in the file and never rebound.
+#   callback arg    A function literal with no caller that is an argument to another call
+#                   (f(…, x => …)) gets an edge from the function making that call.
 
 _NAME_HELPER_RE = re.compile(
     r'(?<![\w$.])(' + _JS_ID + r')\s*=\s*\(\s*(' + _JS_ID + r')\s*,\s*' + _JS_ID
@@ -34,12 +34,12 @@ _CALLBACK_HEAD_RE = re.compile(
 _NOT_CALLEE = {"if", "for", "while", "switch", "catch", "function", "return", "typeof",
                "await", "yield", "new", "in", "of", "do", "else", "case", "void", "delete"}
 _PARAM_LIST_RE = re.compile(r'\(([^()]{0,300})\)\s*(?:=>|\{)')
-_CALLBACK_BACKSCAN = 4000   # 콜백 앞에서 여는 괄호를 찾는 최대 거리(문자)
+_CALLBACK_BACKSCAN = 4000   # max chars to scan back from a callback for the opening paren
 _BRACKET_RE = re.compile(r'[()\[\]{}]')
 
 
 class _NewEdgeSink:
-    """Jelly 가 이미 가진 간선과 앞서 더한 간선은 건너뛰고, 새 간선과 호출 지점 기록을 모은다."""
+    """Collects new edges and their call site records, skipping ones Jelly already has or we already added."""
 
     def __init__(self, rc, callee_of):
         self.rc, self.callee_of = rc, callee_of
@@ -60,7 +60,7 @@ class _NewEdgeSink:
 
 
 def _name_helpers(text):
-    """이름 보존 래퍼 헬퍼 H 이름들: H = (a, b) => D(a, "name", …) 이고 D = Object.defineProperty."""
+    """Names H where H = (a, b) => D(a, "name", …) and D = Object.defineProperty."""
     helpers = set()
     for m in _NAME_HELPER_RE.finditer(text):
         if re.search(r'(?<![\w$.])' + re.escape(m.group(3)) + r'\s*=\s*Object\.defineProperty\b', text):
@@ -69,7 +69,7 @@ def _name_helpers(text):
 
 
 def _helper_bound_names(fidx, text, helpers, fid_starting_at):
-    """V = H(<함수 리터럴>, …) 대입에서 V → {함수 id}. 함수가 하나로 정해지는 이름만."""
+    """V -> {fid} from V = H(<function literal>, …). Only names bound to exactly one function."""
     hx = "|".join(re.escape(h) for h in sorted(helpers, key=len, reverse=True))
     bound = defaultdict(set)
     for m in re.finditer(r'(?<![\w$.])(' + _JS_ID + r')\s*=\s*(?:' + hx + r')\(\s*', text):
@@ -81,7 +81,8 @@ def _helper_bound_names(fidx, text, helpers, fid_starting_at):
 
 
 def _bound_name_usage(text, bound):
-    """파일을 한 번만 훑어 각 이름의 대입 수·호출 위치·다시 묶인 이름(함수 선언·매개변수)을 센다."""
+    """One pass over the file: assignment count and call offsets per name, plus names rebound
+    by a function declaration or parameter."""
     n_assign, calls, rebound = defaultdict(int), defaultdict(list), set()
     for m in re.finditer(r'(?<![\w$.])(' + _JS_ID + r')\s*(=(?![=>])|\()', text):
         name = m.group(1)
@@ -102,7 +103,7 @@ def _bound_name_usage(text, bound):
 
 
 def _name_wrapper_edges(fidx, text, sink, fid_starting_at, enclosing):
-    """V(…) 를 감싸는 함수 → V 에 묶인 함수 리터럴. 이 파일의 헬퍼 이름 집합을 돌려준다."""
+    """Edge from the function enclosing V(…) to the literal bound to V. Returns the file's helper names."""
     helpers = _name_helpers(text)
     if not helpers:
         return helpers
@@ -120,8 +121,9 @@ def _name_wrapper_edges(fidx, text, sink, fid_starting_at, enclosing):
 
 
 def _argument_list_open(text, s, j):
-    """콜백(시작 s, 바로 앞 글자 위치 j)이 든 인자 목록을 여는 괄호 위치. 못 찾으면 -1.
-    문자 단위 루프는 대형 번들에서 느려 괄호 위치만 뽑아 거꾸로 본다."""
+    """Offset of the '(' opening the argument list holding the callback (starts at s, previous
+    non-space char at j), or -1. Walks bracket positions backwards since a per-char loop is slow on
+    large bundles."""
     if text[j] == "(":
         return j
     depth, k = 0, -1
@@ -139,7 +141,8 @@ def _argument_list_open(text, s, j):
 
 
 def _callee_before(text, k, helpers):
-    """여는 괄호 k 앞의 피호출 식: (이름, 위치). 식별자가 아니면 ')'·']' 자체. 대상이 아니면 None."""
+    """(name, offset) of the callee before '(' at k. If it isn't an identifier, the ')' or ']'
+    itself. None if it's not a call we link."""
     e = k - 1
     while e >= 0 and text[e].isspace():
         e -= 1
@@ -158,7 +161,7 @@ def _callee_before(text, k, helpers):
 
 
 def _callback_argument_edges(functions, caller_of, texts, off_of, enclosing, helpers_by_file, sink):
-    """호출자가 없는 함수 리터럴이 다른 호출의 인자이면 그 호출을 감싼 함수 → 콜백."""
+    """Caller-less function literal passed as an argument: edge from the function making the call."""
     for fid, loc_str in functions.items():
         fid = str(fid)
         if caller_of.get(fid):
@@ -187,7 +190,7 @@ def _callback_argument_edges(functions, caller_of, texts, off_of, enclosing, hel
 
 
 def build_helper_callback_edges(jelly, sources, caller_of, callee_of):
-    """이름 보존 래퍼 호출과 콜백 인자로 빠진 간선을 복원한다. 반환: (edge set, records)."""
+    """Name-wrapper and callback-argument edges. Returns (edge set, records)."""
     functions = jelly.get("functions", {})
     range_index = _build_function_range_index(jelly)
     fn_index = _function_start_index(jelly)
@@ -200,13 +203,14 @@ def build_helper_callback_edges(jelly, sources, caller_of, callee_of):
         helpers_by_file[fidx] = _name_wrapper_edges(fidx, text, sink, fid_starting_at, enclosing)
     _callback_argument_edges(functions, caller_of, texts, off_of, enclosing, helpers_by_file, sink)
 
-    print(f"    [*] 이름 보존 래퍼·콜백 인자 간선 {dict(sink.counts)} → 간선 {len(sink.edges)}개")
+    print(f"    [*] wrapper/callback sites {dict(sink.counts)} -> {len(sink.edges)} edges")
     return sink.edges, sink.records
 
 
-# DI 속성 주입. 데코레이터 헬퍼의 H([inject(Svc)], Target.prototype, "prop", 2) 는 런타임에
-# this.prop 에 Svc 인스턴스를 넣는데, Jelly 는 이를 잇지 못해 this.prop.m(…) → Svc.m 간선이 없다.
-# Svc 가 클래스로 풀리고 같은 이름의 메서드가 있을 때만 잇는다(토큰·생성자 주입은 다루지 않음).
+# DI property injection. The decorator helper call H([inject(Svc)], Target.prototype, "prop", 2) puts
+# an Svc instance on this.prop at runtime. Jelly misses it, so this.prop.m(…) -> Svc.m has no edge.
+# Linked only when Svc resolves to a class with a method of that name. Token and constructor
+# injection are not handled.
 _DI_PROP_DECL_RE = re.compile(
     r'\(\[([^\[\]]{1,300})\]\s*,\s*(' + _JS_ID + r')\.prototype\s*,\s*"(' + _JS_ID + r')"\s*,'
     r'\s*(?:\d+|void 0|null|undefined)\s*\)')
@@ -220,18 +224,18 @@ _DI_CLASS_BODY_LIMIT = 2_000_000
 
 
 def _balanced_close(text, open_idx, limit):
-    """text[open_idx] 의 '{' 와 짝이 맞는 '}' 위치. 못 닫으면 None."""
+    """Offset of the '}' matching the '{' at open_idx, or None."""
     body = _balanced_body(text, open_idx, limit=limit)
     return None if body is None else open_idx + 1 + len(body)
 
 
 class _DIClassIndex:
-    """파일 하나의 클래스 정의 위치·본문 구간·최상위 메서드(이름 → Jelly 함수 id)."""
+    """Per-file class definitions, body spans and top-level methods (name -> Jelly fid)."""
 
     def __init__(self, fidx, text, fn_index, rc, off_of):
         self.fidx, self.text = fidx, text
         self.fn_index, self.rc, self.off_of = fn_index, rc, off_of
-        self.class_defs = defaultdict(list)          # 이름 → [여는 중괄호 위치]
+        self.class_defs = defaultdict(list)          # name -> [offset of opening '{']
         for m in _DI_CLASS_DEF_RE.finditer(text):
             self.class_defs[m.group(1) or m.group(2)].append(m.end() - 1)
         self._span_cache, self._method_cache = {}, {}
@@ -250,7 +254,7 @@ class _DIClassIndex:
         return None if preceding_only or not opens else min(opens, key=lambda o: abs(o - at))
 
     def class_methods(self, open_idx):
-        """클래스 본문의 최상위 메서드 이름 → Jelly 함수 id."""
+        """Top-level method name -> Jelly fid for the class body."""
         if open_idx in self._method_cache:
             return self._method_cache[open_idx]
         fidx, text = self.fidx, self.text
@@ -264,7 +268,7 @@ class _DIClassIndex:
             top_end = -1
             for srow, scol, erow, ecol, fid in items[lo:hi]:
                 s_off, e_off = self.off_of(fidx, srow, scol), self.off_of(fidx, erow, ecol)
-                # 중첩 함수는 건너뛴다. Jelly 끝 열은 배타적이라 이어진 메서드는 끝 == 시작이다.
+                # skip nested functions. Jelly end columns are exclusive, so adjacent methods have end == start.
                 if s_off < top_end:
                     continue
                 top_end = e_off
@@ -276,7 +280,7 @@ class _DIClassIndex:
 
 
 def _di_file_edges(fidx, text, decls, classes, enclosing, sink):
-    """주입 선언마다 대상 클래스 본문의 this.prop.m(…) 을 주입된 Svc 의 메서드 m 으로 잇는다."""
+    """For each injection decl, link this.prop.m(…) in the target class body to Svc's method m."""
     for d in decls:
         target, prop = d.group(2), d.group(3)
         t_open = classes.pick_def(target, d.start(), preceding_only=True)
@@ -298,7 +302,7 @@ def _di_file_edges(fidx, text, decls, classes, enclosing, sink):
 
 
 def build_di_injection_edges(jelly, sources, caller_of, callee_of):
-    """DI 속성 주입으로 빠진 this.prop.m(…) → Svc.m 간선을 복원한다. 반환: (edge set, records)."""
+    """this.prop.m(…) -> Svc.m edges from DI property injection. Returns (edge set, records)."""
     range_index = _build_function_range_index(jelly)
     fn_index = _function_start_index(jelly)
     texts = _file_texts(sources, trailing_row=True)
@@ -312,7 +316,7 @@ def build_di_injection_edges(jelly, sources, caller_of, callee_of):
         classes = _DIClassIndex(fidx, text, fn_index, rc, off_of)
         _di_file_edges(fidx, text, decls, classes, enclosing, sink)
 
-    print(f"    [*] DI 속성 주입 간선 {dict(sink.counts)} → 간선 {len(sink.edges)}개")
+    print(f"    [*] DI injection sites {dict(sink.counts)} -> {len(sink.edges)} edges")
     return sink.edges, sink.records
 
 
@@ -334,7 +338,7 @@ def _callsite_code_and_args(location, sources, method_hint=None):
     return compact[:600], args
 
 
-# 출력에는 callee 당 20개만 남으므로 자주 불리는 callee 는 일찍 수집을 멈춘다
+# output keeps only 20 per callee, so stop collecting early for hot callees
 _MAX_SITES_PER_CALLEE = 40
 
 

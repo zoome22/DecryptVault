@@ -1,13 +1,13 @@
-"""seed 키워드 매칭, 노드 역할 분류, 호출 그래프 구성과 BFS 서브그래프."""
+"""Seed keyword matching, node role classification, call graph construction and BFS subgraph."""
 
 from collections import defaultdict, deque
 
 from .sources import _extract_func_span, get_source, parse_func_location
 
-# require_all 의 튜플 항목은 '이 가운데 하나'를 뜻한다(API 별칭, 표기 대소문자).
+# A tuple in require_all means any one of them (API aliases, casing variants).
 KEYWORD_GROUPS = {
     "key_derivation": {
-        # WebCrypto: 비밀번호를 importKey 로 올린 뒤 PBKDF2 로 키(deriveKey) 또는 비트(deriveBits)를 유도
+        # WebCrypto: importKey the password, then PBKDF2 via deriveKey or deriveBits
         "require_all": [
             "importKey",
             "PBKDF2",
@@ -19,7 +19,7 @@ KEYWORD_GROUPS = {
         ],
         "require_any": [],
     },
-    # WebCrypto 밖의 KDF 구현체. 키워드는 표준 문서와 표준 구현의 인자 이름에서만 가져온다.
+    # KDF implementations outside WebCrypto. Keywords come only from the specs and reference argument names.
     #   scrypt : RFC 7914, Node.js crypto.scrypt, Web3 Secret Storage kdfparams{n, r, p, dklen, salt}
     #   pbkdf2 : RFC 8018, Node.js crypto.pbkdf2, Web3 Secret Storage kdfparams{c, dklen, prf, salt}
     #   argon2 : RFC 9106 Argon2(P, S, parallelism p, tag length T, memory m, passes t)
@@ -42,10 +42,10 @@ GROUP_COLORS = {
     "key_derivation": "#e67e22",
 }
 
-# BFS 중 만난 노드에 역할을 붙이는 키워드
+# Keywords for tagging nodes reached during BFS
 ROLE_KEYWORDS = {
     "storage": {
-        # 플랫폼 저장소 API 이름만: Chrome 확장 저장소와 Web Storage.
+        # Platform storage API names only: chrome.storage and Web Storage.
         "require_any": [
             "chrome.storage", "storage.local", "storage.session",
             "local.get", "session.get",
@@ -62,7 +62,7 @@ ROLE_KEYWORDS = {
         ],
     },
     "plaintext": {
-        # 표준 문서의 용어: BIP-39 mnemonic, passphrase, BIP-32 master key, private key.
+        # Spec terms: BIP-39 mnemonic, passphrase, BIP-32 master key, private key.
         "require_any": [
             "mnemonic", "passphrase",
             "privateKey", "private_key",
@@ -79,11 +79,11 @@ ROLE_COLORS = {
 
 
 def identify_target_functions(jelly, sources):
-    """KEYWORD_GROUPS 조건을 만족하는 함수(seed 후보)를 {fid: {loc, loc_str, matched}} 로."""
+    """Seed candidates matching KEYWORD_GROUPS, as {fid: {loc, loc_str, matched}}."""
     functions = jelly.get("functions", {})
     total = len(functions)
     results = {}
-    print(f"    [*] {total:,}개 함수 키워드 매칭 중...")
+    print(f"    [*] matching keywords in {total:,} functions...")
 
     for i, (fid, loc_str) in enumerate(functions.items()):
         if i % 10000 == 0:
@@ -93,7 +93,7 @@ def identify_target_functions(jelly, sources):
             continue
         lines = sources[loc["file_idx"]]["lines"]
         if loc["start_row"] == loc["end_row"]:
-            # 한 줄짜리 함수: 메가라인 번들에서 부분 문자열을 복사하지 않고 범위 안에서 찾는다.
+            # Single-line function: search within the range instead of slicing a huge bundle line.
             row = loc["start_row"] - 1
             if row >= len(lines):
                 continue
@@ -128,8 +128,8 @@ def identify_target_functions(jelly, sources):
     return results
 
 
-# 복호화 프리미티브(표준 API): WebCrypto(subtle) / Node crypto(createDecipher*) /
-# NaCl secretbox(libsodium, tweetnacl, XSalsa20-Poly1305).
+# Standard decrypt primitives: WebCrypto (subtle), Node crypto (createDecipher*),
+# NaCl secretbox (libsodium, tweetnacl, XSalsa20-Poly1305).
 DECRYPT_PRIMS = (
     "crypto.subtle.decrypt", "subtle.decrypt", "subtle.unwrapKey",
     "createDecipheriv", "createDecipher",
@@ -138,13 +138,12 @@ DECRYPT_PRIMS = (
 
 
 def classify_role(fid, jelly, sources):
-    """노드 소스로 역할(storage/decrypt/plaintext)을 정한다."""
     loc_str = jelly.get("functions", {}).get(fid, "")
     src_raw = get_source(loc_str, sources)
     if not src_raw:
         return None
 
-    # 복호화 프리미티브가 있으면 저장소, 평문 단서가 함께 있어도 decrypt 로 본다.
+    # A decrypt primitive wins over storage or plaintext hints.
     if any(kw in src_raw for kw in DECRYPT_PRIMS):
         return "decrypt"
 
@@ -152,14 +151,14 @@ def classify_role(fid, jelly, sources):
         if any(kw in src_raw for kw in cond.get("require_any", [])):
             return role
 
-    # 일반 decrypt( 호출(래퍼)은 저장소, 평문 단서가 없을 때만 decrypt 로 본다.
+    # A plain decrypt( call (wrapper) counts only when there are no storage or plaintext hints.
     if "decrypt(" in src_raw:
         return "decrypt"
     return None
 
 
 def classify_role_flags(source):
-    """표시와 검색용으로 소스에서 보이는 역할 표시를 모두 돌려준다."""
+    """All role flags visible in source, for display and search. Unlike classify_role, not exclusive."""
     src = source or ""
     flags = []
     if any(kw in src for kw in ROLE_KEYWORDS["storage"]["require_any"]):
@@ -189,7 +188,7 @@ _semantic_score_cache = {}
 
 
 def _semantic_neighbor_score(fid, jelly, sources):
-    """이웃 우선순위 점수: 단서가 보이는 복호화 단계(vault 로드, KDF, 복호화, 평문 해석) 수. 가중치 없음."""
+    """Neighbor priority: number of stages with visible hints (vault load, KDF, decrypt, plaintext parse). Unweighted."""
     if fid in _semantic_score_cache:
         return _semantic_score_cache[fid]
 
@@ -212,11 +211,11 @@ def _rank_neighbors(fids, jelly, sources, limit):
 
 
 def bfs_subgraph(seeds, callee_of, caller_of, jelly, sources, max_neighbors=5, max_depth=4):
-    """seed 에서 호출자, 피호출자 양방향으로 방향별 max_neighbors 개씩, max_depth 홉까지 넓힌다."""
+    """Expand from seeds to callers and callees, up to max_neighbors per direction and max_depth hops."""
     visited = set(seeds)
     edges = set()
     roles = {}
-    classified = set()   # 역할이 없던 노드도 기억해 다시 분류하지 않는다
+    classified = set()   # includes nodes with no role, so they aren't reclassified
 
     def remember_role(fid):
         if fid in seeds or fid in classified:
@@ -249,7 +248,7 @@ def bfs_subgraph(seeds, callee_of, caller_of, jelly, sources, max_neighbors=5, m
 
 
 def keep_connected_graph(nodes, edges, roles, seeds=None):
-    """간선에 하나도 걸리지 않은 노드, 역할을 버린다(seed 는 남긴다)."""
+    """Drop nodes (and their roles) with no edges. Seeds are kept."""
     seeds = set(seeds or [])
     connected = {fid for edge in edges for fid in edge}
     kept_nodes = {n for n in nodes if n in connected or n in seeds}
@@ -263,7 +262,7 @@ def keep_connected_graph(nodes, edges, roles, seeds=None):
 
 
 def keep_seed_connected_graph(seeds, nodes, edges, roles):
-    """seed 와 (방향 무시하고) 연결된 성분만 남긴다."""
+    """Keep only the components connected to a seed, ignoring direction."""
     node_set = set(nodes)
     adjacent = defaultdict(list)
     for caller, callee in edges:
@@ -290,6 +289,6 @@ def keep_seed_connected_graph(seeds, nodes, edges, roles):
 
 
 def select_display_graph(seeds, analysis_nodes, analysis_edges, analysis_roles):
-    """분석 결과에서 보고서, HTML, JSON 에 보여 줄 그래프를 고른다."""
+    """Graph shown in the report, HTML and JSON."""
     nodes, edges, roles = keep_connected_graph(analysis_nodes, analysis_edges, analysis_roles, seeds=seeds)
     return keep_seed_connected_graph(seeds, nodes, edges, roles)

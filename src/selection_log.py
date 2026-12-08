@@ -1,6 +1,7 @@
-"""선택 지시문(out/log/selection_prompts/<sha12>.txt)과 LLM 응답 원문(selection_responses.jsonl)의 원장.
+"""Ledger of selection prompts (out/log/selection_prompts/<sha12>.txt) and raw LLM responses
+(selection_responses.jsonl).
 
-응답은 가공하지 않고 저장하고, 읽어 낸 값은 parsed 에 따로 둔다.
+Responses are stored verbatim; values read from them go in parsed.
 """
 from __future__ import annotations
 
@@ -38,7 +39,7 @@ def append_jsonl(path: Path, rec: dict) -> None:
 
 
 def read_jsonl(path: Path) -> list[dict]:
-    """깨진 줄은 건너뛴다."""
+    """Skips malformed lines."""
     if not path.exists():
         return []
     out = []
@@ -61,26 +62,26 @@ def _latest(rtype: str, llm_json: str, func_id: str | None = None,
 
 
 def parse(response: str) -> dict[str, str | None]:
-    """응답의 select=/kdf=/cipher= 줄(마지막 값). 없으면 None."""
+    """select=/kdf=/cipher= lines from the response; the last one wins, None if absent."""
     found: dict[str, str | None] = {"select": None, "kdf": None, "cipher": None}
     for key, val in _FIELD.findall(response or ""):
         val = val.strip().strip("`<>")
-        if key.lower() == "select":  # 'select=func 16019' 도 받는다
+        if key.lower() == "select":  # also accept 'select=func 16019'
             val = re.sub(r"^func\s*", "", val, flags=re.I).strip()
         found[key.lower()] = val or None
     return found
 
 
-# 분석 줄: 단계 기호(라운드 표기 ②-2 포함)로 시작하고 줄 끝에 {func a, b}.
+# Analysis line: starts with a stage symbol (rounds as ②-2) and ends with {func a, b}.
 _STAGE = re.compile(r"^\s*([①②③④⑤⑥⑦⑧])(?:\s*-\s*(\d+))?\s*[^\n]*$", re.M)
 _FUNCS = re.compile(r"\{\s*func\s*([^}]*)\}", re.I)
-# ①~④ 는 1단계(외부 vault), ⑤~⑧ 은 2단계(내부 레코드). 역할 순서는 같다.
+# ①~④ are stage 1 (outer vault), ⑤~⑧ stage 2 (inner record). Same role order.
 SLOT_KIND = {"①": "storage", "②": "kdf", "③": "decrypt", "④": "verify",
              "⑤": "storage", "⑥": "kdf", "⑦": "decrypt", "⑧": "verify"}
 
 
 def parse_stages(response: str, known_ids: set | None = None) -> dict[str, Any]:
-    """분석 줄을 단계 목록으로 읽는다. 형식 오류와 known_ids 밖의 함수 id 는 issues 로 보고한다."""
+    """Parse analysis lines into stages. Format problems and ids outside known_ids go to issues."""
     stages, issues = [], []
     for m in _STAGE.finditer(response or ""):
         line = m.group(0).strip()
@@ -90,7 +91,7 @@ def parse_stages(response: str, known_ids: set | None = None) -> dict[str, Any]:
         funcs = [f for x in raw if x.strip() and (f := x.strip().lstrip("func").strip())]
         text = _FUNCS.sub("", line).strip()
         body = re.sub(r"^[①②③④⑤⑥⑦⑧](?:\s*-\s*\d+)?\s*", "", text)
-        # 응답 언어와 무관하게 status 는 영어 토큰으로 정규화한다.
+        # status is an English token whatever the response language.
         after = body.split(":", 1)[-1]
         head = after.strip()
         if "미확인" in after[:12] or "unconfirmed" in after[:16].lower():
@@ -114,7 +115,7 @@ def parse_stages(response: str, known_ids: set | None = None) -> dict[str, Any]:
 
 
 def record_prompt(llm_json: str, prompt: str, version: str, source: str) -> dict[str, Any]:
-    """지시문 전문을 sha 이름으로 저장하고 원장에 'prompt' 기록을 남긴다."""
+    """Save the full prompt under its sha and append a 'prompt' entry to the ledger."""
     sha = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
     PROMPT_DIR.mkdir(parents=True, exist_ok=True)
     path = PROMPT_DIR / f"{sha[:12]}.txt"
@@ -129,13 +130,13 @@ def record_prompt(llm_json: str, prompt: str, version: str, source: str) -> dict
 def record_response(llm_json: str, func_id: str, response: str, *, source: str,
                     model: str = "", pkg: dict | None = None,
                     version: str | None = None) -> dict[str, Any]:
-    """응답 원문을 원장에 남긴다. select= 가 func_id 와 다르면 ValueError.
+    """Append the raw response to the ledger. ValueError if select= differs from func_id.
 
-    version 을 주면 그 버전의 가장 최근 prompt 기록에 연결한다(1, 2단계 지시문이 섞이지 않게).
+    With version, links to the latest prompt of that version so stage 1 and stage 2 prompts don't mix.
     """
     text = response if isinstance(response, str) else str(response)
     if not text.strip():
-        raise ValueError("selection_response 가 비었습니다")
+        raise ValueError("selection_response is empty" if EN else "selection_response 가 비었습니다")
     parsed = parse(text)
     if parsed["select"] is not None and str(parsed["select"]) != str(func_id):
         raise ValueError(f"응답의 select={parsed['select']} 가 func_id={func_id} 와 다릅니다")

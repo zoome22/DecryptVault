@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""LLM 이 짠 복호화기(decrypt(record, password)), 추출기(extract(records, ext_id))를 검증, 등록, 실행한다.
+"""Validate, register and run LLM-written decryptors (decrypt(record, password)) and
+extractors (extract(records, ext_id)).
 
-AST 검사(import allowlist, I/O, 동적 실행, dunder 금지)와 축소 builtins 는 심층 방어일 뿐 샌드박스가
-아니다. 순수 파이썬 exec 는 탈출할 수 있으므로, 사용자 본인 vault 를 본인 비밀번호로만 돌린다는
-운영 전제에 기댄다.
+The AST checks (import allowlist, no I/O, no dynamic execution, no dunders) and the reduced builtins
+are defense in depth, not a sandbox. Plain Python exec can be escaped, so this relies on the
+assumption that users only run it on their own vault with their own password.
 """
 from __future__ import annotations
 
@@ -17,10 +18,11 @@ from pathlib import Path
 from typing import Any, Iterable
 
 _BASE = Path(__file__).resolve().parents[2]
-# 생성 코드는 계약상 이 이름으로 import 한다. 실제 위치는 src/ 아래 패키지다.
+# Generated code imports these names per the contract. The real modules are packages under src/.
 _PROVIDED = {"cryptolib": "decryptors.cryptolib", "extractorlib": "wallet_access.extractorlib"}
 
-# imports: import 를 허용할 모듈, inject: 심볼을 전역으로 넣어 줄 모듈, subdir: out/ 아래 등록 폴더.
+# imports: modules allowed to import. inject: modules whose symbols become globals.
+# subdir: registration folder under out/.
 DECRYPTOR = {
     "func": "decrypt", "arity": 2,
     "imports": {"cryptolib", "json", "base64", "binascii", "struct", "hashlib"},
@@ -44,11 +46,11 @@ _FORBIDDEN_NAMES = {
 
 
 class ContractError(ValueError):
-    """생성 코드가 계약/안전 검증을 통과하지 못함."""
+    """Generated code failed the contract or safety checks."""
 
 
 def _check_ast(code: str, spec: dict) -> list[str]:
-    """위반 사유 목록. 비어 있으면 통과."""
+    """List of violations. Empty means it passed."""
     issues: list[str] = []
     try:
         tree = ast.parse(code)
@@ -124,13 +126,13 @@ def validate(code: str, spec: dict) -> dict[str, Any]:
 
 
 def registered_path(name: str, spec: dict) -> str:
-    """out/<subdir>/<안전한 이름>.py. 등록과 조회가 같이 쓴다."""
+    """out/<subdir>/<sanitized name>.py. Shared by registration and lookup."""
     safe = "".join(ch if (ch.isalnum() or ch in "-_.") else "_" for ch in (name or spec["func"]))
     return str(_BASE / "out" / spec["subdir"] / f"{safe}.py")
 
 
 def register(code: str, name: str, spec: dict) -> dict[str, Any]:
-    """검증을 통과한 코드만 저장한다. 반환은 validate 결과(통과하면 path, name 추가)."""
+    """Save code only if it validates. Returns the validate result, plus path and name on success."""
     v = validate(code, spec)
     if not v["ok"]:
         return v
@@ -141,7 +143,9 @@ def register(code: str, name: str, spec: dict) -> dict[str, Any]:
 
 
 def load(code: str, spec: dict):
-    """검증 후 축소 네임스페이스에서 실행해 계약 함수를 돌려준다. 비밀번호 후보마다 재사용한다."""
+    """Validate, exec in the reduced namespace and return the contract function.
+
+    The result is reused across password candidates."""
     v = validate(code, spec)
     if not v["ok"]:
         raise ContractError("; ".join(v["issues"]))
@@ -161,9 +165,10 @@ def run(code: str, args: tuple, spec: dict) -> Any:
     return load(code, spec)(*args)
 
 
-# 예외 메시지에는 비밀번호나 평문이 섞일 수 있다(int(password) 의 ValueError 등). 그래서 실행 전에
-# 정해진 것만 싣는다: 예외 클래스 이름, 생성 코드의 줄 번호와 그 줄, 아래 호출 체인의 함수 이름,
-# 생성 코드의 문자열 상수와 똑같은 메시지.
+# Exception messages can contain the password or plaintext (e.g. ValueError from int(password)), so
+# reports carry only what is fixed before execution: the exception class name, the line number and
+# text in the generated code, function names in the call chain below it, and a message only if it
+# equals a string constant in the generated code.
 _REPORT_CODE_LINE = 200
 _REPORT_CHAIN = 3
 
@@ -177,8 +182,10 @@ def _code_strings(code: str) -> set[str]:
 
 
 def _public_type_name(exc: BaseException) -> str:
-    """모듈에서 그 이름으로 다시 찾히는 클래스 이름. 실행 중 type() 으로 만든 클래스는 이름에 값을
-    담을 수 있어 건너뛰고 기반 클래스로 올라간다."""
+    """Name of the first class in the MRO that its module exports under that name.
+
+    Classes built with type() at runtime can carry values in their names, so they are skipped in
+    favor of a base class."""
     for cls in type(exc).__mro__:
         mod = sys.modules.get(getattr(cls, "__module__", "") or "")
         if mod is not None and getattr(mod, cls.__name__, None) is cls and cls.__name__.isidentifier():
@@ -187,7 +194,7 @@ def _public_type_name(exc: BaseException) -> str:
 
 
 def failure_report(exc: BaseException, code: str, spec: dict) -> dict[str, Any]:
-    """생성 코드 실행 실패의 정제된 보고. 실행 중 값은 담지 않는다."""
+    """Sanitized report of a generated code failure. Contains no runtime values."""
     gen = f"<generated_{spec['func']}>"
     frames = traceback.extract_tb(exc.__traceback__)
     idx = max((i for i, f in enumerate(frames) if f.filename == gen), default=None)
@@ -210,8 +217,8 @@ def failure_report(exc: BaseException, code: str, spec: dict) -> dict[str, Any]:
 
 def failure_summary(f: dict[str, Any]) -> str:
     if f.get("issues"):
-        return f"{f.get('stage', '')} 실패: " + "; ".join(f["issues"])[:_REPORT_CODE_LINE]
-    s = f"{f.get('error_type') or '실패'}"
+        return f"{f.get('stage', '')} failed: " + "; ".join(f["issues"])[:_REPORT_CODE_LINE]
+    s = f"{f.get('error_type') or 'failed'}"
     if f.get("line"):
         s += f" @ {f.get('stage', 'run')} line {f['line']}: {f.get('code_line') or ''}"
     if f.get("call_chain"):
@@ -243,7 +250,7 @@ def _selftest() -> None:
     with contextlib.suppress(Exception):
         sys.stdout.reconfigure(encoding="utf-8")
 
-    # PBKDF2 → AES-GCM 합성 레코드 라운드트립
+    # PBKDF2 + AES-GCM round trip on a synthetic record
     import base64 as _b64
     import os as _os
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # type: ignore
@@ -268,10 +275,10 @@ def _selftest() -> None:
     except Exception:
         pass
     else:
-        raise AssertionError("틀린 비번 통과")
-    print("  [ok] decryptor: 생성 복호화기 복호화 일치 + 틀린 비번 거부")
+        raise AssertionError("wrong password accepted")
+    print("  [ok] decryptor: decrypts, rejects a wrong password")
 
-    # 제한 import 가 실제로 동작하는지
+    # restricted import actually works
     imp_code = (
         "from cryptolib import from_b64, pbkdf2, aes_gcm_decrypt, find_records\n"
         "def decrypt(record, password):\n"
@@ -285,7 +292,7 @@ def _selftest() -> None:
     assert validate_code(imp_code)["ok"]
     store = {"meta": {"version": 1}, "state": {"Keyring": {"vault": vault}}}
     assert run_generated(imp_code, store, "correct horse battery staple") == secret
-    print("  [ok] decryptor: allowlist import + 저장소 사전에서 find_records 로 레코드를 찾아 복호화")
+    print("  [ok] decryptor: allowlisted import, find_records over the storage dict")
 
     import json as _json
     inner = _json.dumps({"data": "ZGF0YQ==", "iv": "aXZf", "salt": "c2FsdA==",
@@ -304,7 +311,7 @@ def _selftest() -> None:
     assert validate_extractor(ext_code)["ok"], validate_extractor(ext_code)["issues"]
     rec = run_extractor(ext_code, records, "demoext")
     assert rec["data"] == "ZGF0YQ==" and rec["keyMetadata"]["params"]["iterations"] == 600000, rec
-    print("  [ok] extractor: 합성 레코드에서 vault {data,iv,salt} 추출")
+    print("  [ok] extractor: pulls vault {data,iv,salt} from synthetic records")
 
     bad = [
         ("decryptor import os", DECRYPTOR, "def decrypt(record, password):\n import os\n return b''\n"),
@@ -313,16 +320,16 @@ def _selftest() -> None:
         ("extractor wrong name", EXTRACTOR, "def parse(records):\n return records\n"),
     ]
     for label, spec, code in bad:
-        assert not validate(code, spec)["ok"], f"'{label}' 통과돼선 안 됨"
-        assert not register(code, "selftest_bad", spec)["ok"], f"'{label}' 등록돼선 안 됨"
+        assert not validate(code, spec)["ok"], f"'{label}' should not validate"
+        assert not register(code, "selftest_bad", spec)["ok"], f"'{label}' should not register"
         try:
             run(code, ({}, ""), spec)
         except ContractError:
             pass
         else:
-            raise AssertionError(f"'{label}' 실행 안 막힘")
-    print("  [ok] 안전: import os / open / dunder / 계약명 오류 전부 거부(두 쓰임)")
-    print("자체검증 통과: 복호화기+추출기 생성 코드 동작 + 제한 import 동작 + 금지 패턴 차단.")
+            raise AssertionError(f"'{label}' was not blocked")
+    print("  [ok] safety: import os, open, dunder and wrong entry name all rejected")
+    print("self-test passed")
 
 
 if __name__ == "__main__":

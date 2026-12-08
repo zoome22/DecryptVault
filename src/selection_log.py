@@ -161,3 +161,7 @@ def record_response(llm_json: str, func_id: str, response: str, *, source: str,
 
 def latest_response(llm_json: str, func_id: str) -> dict | None:
     return _latest("response", llm_json, func_id)
+
+
+def latest_prompt(llm_json: str) -> dict | None:
+    return _latest("prompt", llm_json)

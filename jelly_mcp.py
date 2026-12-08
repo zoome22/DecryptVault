@@ -95,20 +95,6 @@ _EN_DESC = {
     lookup (function id and location) is logged to out/log/mcp_source_evidence.jsonl, and
     export_verified_flow accepts it as a grounded function.
     """,
-    "stage2_select": """
-    When the stage-1 run_decrypt result is vault indirection (the plaintext is a pointer), emit the stage-2
-    selection instruction to choose **anew** from the candidates the function that decrypts the 'inner record'
-    the pointer refers to, and to analyze its ⑤–⑧ flow. Unlike stage 1, the task is narrowed to the inner
-    record, the criterion is 'inner-record crypto-scheme match', and candidates excluded in stage 1 by a
-    library flag (JSON_wallet = external keystore import) are included among the stage-2 candidates.
-
-    Call it twice (the same two-call pattern as stage-1 extract_subgraph→codify).
-    1) stage2_select(llm_json, referenced_records=<vault_indirection.referenced_records from the run_decrypt
-       result>) → stage2_selection_prompt. Answer with the ⑤–⑧ analysis and select=/kdf=/cipher= as instructed.
-    2) stage2_select(llm_json, selection_response=<the full answer from 1)>) → records that selection in the
-       ledger and guides you to extend the decryptor through the pointer-following step and on to
-       codify/run_decrypt. Rejected if the response's select= is not among the candidates.
-    """,
     "codify": """
     Write decryption code based on the selected function's flow. Call it twice.
 
@@ -124,6 +110,9 @@ _EN_DESC = {
        decryptor_code=...). If it passes the contract/safety checks it is registered under
        out/llm_output/decrypt_code/ and reconstruction_prompt (the artifact-reconstruction instruction) is
        returned.
+    Stage 2 (vault indirection): when run_decrypt returns stage2_selection_prompt, pass the answer to it the
+    same way, codify(llm_json, func_id=<select>, selection_response=<the full answer>); it is recorded as the
+    stage-2 selection and next_step says how to register the stage-2 decryptor under that function id.
     Actual verification is done by run_decrypt running the registered decryptor against the installed vault.
     If func_id is empty or not among the candidates, no candidate is chosen for you; only available_funcs is
     returned.
@@ -141,7 +130,8 @@ _EN_DESC = {
     Behavior: check installation → read the extension storage → decrypt with the registered decryptor →
     return only success and the plaintext fingerprint (SHA-256, first 12 chars), etc. It does not rebuild the
     artifact (html). If the selection is wrong, the code written from that flow is wrong too, so decryption
-    fails.
+    fails. If the plaintext is a pointer to another record (vault indirection), the result also carries the
+    stage-2 selection instruction (stage2_selection_prompt) for the referenced inner record.
 
     Password (one or both — password_file recommended):
       - password_file: default secrets/pw.txt. One candidate per line (# comments and blank lines ignored).
@@ -358,46 +348,8 @@ def get_function_source(func_id: str, llm_json: str) -> dict[str, Any]:
     return {"func_id": func_id, "location": loc_str, "file": file_name, "snippet": snippet[:6000]}
 
 
-@mcp.tool(description=_desc("stage2_select"))
-def stage2_select(llm_json: str, referenced_records: list | None = None,
-                  selection_response: str = "", model: str = "") -> dict[str, Any]:
-    """
-    1단계 run_decrypt 결과가 vault indirection(평문이 포인터)일 때, 포인터가 가리킨 '내부 레코드'를
-    복호화하는 함수를 후보에서 **새로** 고르고 ⑤~⑧ 흐름을 분석하기 위한 2단계 선택 지시문을 낸다.
-    1단계 선택과 달리 과제가 내부 레코드로 좁혀지고, 기준이 '내부 레코드 암호 스킴 일치'이며,
-    1단계에서 라이브러리(JSON_wallet=외부 keystore 가져오기)로 제외된 후보도 2단계 후보에 포함된다.
-
-    두 번 부른다(1단계 extract_subgraph→codify 와 같은 두 호출 방식).
-    1) stage2_select(llm_json, referenced_records=<run_decrypt 결과의 vault_indirection.referenced_records>)
-       → stage2_selection_prompt. 지시문대로 ⑤~⑧ 분석과 select=/kdf=/cipher= 로 답한다.
-    2) stage2_select(llm_json, selection_response=<1)의 답 전체>) → 그 선택을 원장에 기록하고,
-       이어서 복호화기를 포인터 추적 단계까지 확장해 codify·run_decrypt 로 넘어가게 안내한다.
-       응답의 select= 가 후보에 없으면 거부한다.
-    """
-    pkg_path = _resolve(llm_json)
-    pkg = _load_pkg(pkg_path)
-    if not selection_response.strip():
-        prompt = SP.build_stage2_prompt_for(pkg, referenced_records)
-        log = SL.record_prompt(str(pkg_path), prompt, SP.VERSION_STAGE2, "mcp.stage2_select")
-        return {"version": SP.VERSION_STAGE2, "stage2_selection_prompt": prompt,
-                "prompt_sha256": log["prompt_sha256"],
-                "next_step": _L("stage2_selection_prompt 대로 이유·⑤~⑧ 분석·select=/kdf=/cipher= 로 답한 뒤 "
-                                "stage2_select(llm_json, selection_response=<답 전체>) 로 2단계 선택을 기록하세요.",
-                                "After answering as stage2_selection_prompt says (reason, ⑤–⑧ analysis, "
-                                "select=/kdf=/cipher=), record the stage-2 selection via "
-                                "stage2_select(llm_json, selection_response=<the full answer>).")}
-    sel = SL.parse(selection_response).get("select")
-    if not sel:
-        return {"status": "select_required",
-                "why": _L("응답에 select=<func id> 줄이 없습니다. 2단계 복호화 함수를 골라 select= 로 적으세요.",
-                          "The response has no select=<func id> line. Choose the stage-2 decryption function "
-                          "and write it as select=.")}
-    cand, err = CF.find_candidate(pkg, sel)
-    if cand is None:
-        return err
-    sel_rec = SL.record_response(str(pkg_path), str(sel), selection_response,
-                                 source="mcp.stage2_select", model=model, pkg=pkg,
-                                 version=SP.VERSION_STAGE2)
+def _stage2_selected(sel: str, sel_rec: dict) -> dict[str, Any]:
+    """2단계 선택 응답이 기록된 뒤 할 일(2단계 복호화기를 그 함수의 첫 제출로 등록)."""
     return {"status": "stage2_selected", "selected_func": str(sel),
             "stage_issues": sel_rec["parsed"].get("stage_issues") or [],
             "next_step": _L(
@@ -447,6 +399,9 @@ def codify(llm_json: str, func_id: str, selection_response: str = "", decryptor_
     2) code_prompt 대로 짠 `def decrypt(record, password)` 를 codify(llm_json, func_id,
        decryptor_code=...) 로 넘긴다. 계약·안전 검증을 통과하면 out/llm_output/decrypt_code/ 에
        등록하고 reconstruction_prompt(결과물 재구성 지시문)를 돌려준다.
+    2단계(vault indirection): run_decrypt 가 stage2_selection_prompt 를 돌려주면 그 답도 같은 방식으로
+    codify(llm_json, func_id=<select>, selection_response=<답 전체>) 에 넘긴다. 2단계 선택으로 원장에
+    기록되고, next_step 이 2단계 복호화기를 그 함수 id 로 등록하는 방법을 알려 준다.
     실제 검증은 run_decrypt 가 등록된 복호화기를 설치 vault 로 돌려 한다. func_id 가 비거나 후보에
     없으면 후보를 대신 고르지 않고 available_funcs 만 돌려준다.
 
@@ -461,9 +416,14 @@ def codify(llm_json: str, func_id: str, selection_response: str = "", decryptor_
     if cand is None:
         return err
     if selection_response.strip():
+        # 이 패키지에 마지막으로 낸 지시문이 2단계(run_decrypt 가 낸 것)면 2단계 선택 응답으로 기록한다.
+        last = SL.latest_prompt(str(pkg_path))
+        stage2 = bool(last) and last.get("version") == SP.VERSION_STAGE2
         sel_rec = SL.record_response(str(pkg_path), str(func_id), selection_response,
                                      source="mcp.codify", model=model, pkg=pkg,
-                                     version=SP.VERSION)
+                                     version=SP.VERSION_STAGE2 if stage2 else SP.VERSION)
+        if stage2 and not decryptor_code.strip():
+            return _stage2_selected(str(func_id), sel_rec)
     else:
         sel_rec = SL.latest_response(str(pkg_path), str(func_id))
     if sel_rec is None:
@@ -531,22 +491,21 @@ def _decrypt_next_step(res: dict) -> dict:
             keys = ", ".join(r.get("key", "") for r in vi.get("referenced_records", []))
             return {"follow_pointer": _L(
                         "복호화 평문에서 BIP39 니모닉을 찾지 못했고, 평문이 저장소의 다른 암호화 레코드를 "
-                        f"가리키는 인덱스다. 가리킨 레코드: {keys}. 2단계는 함수 선택부터 새로 한다: 먼저 "
-                        "stage2_select(llm_json, referenced_records=<이 결과의 vault_indirection.referenced_records>) "
-                        "로 내부 레코드 복호화 함수를 후보에서 고르고 ⑤~⑧ 흐름을 분석한 뒤, stage2_select 로 그 "
-                        "선택을 기록한다. 그다음은 stage2_select 가 돌려주는 next_step 대로, 2단계 복호화기를 그 "
-                        "2단계 함수로 따로 등록(1단계 복호화기 수정이 아님)하고 run_decrypt 를 그 함수로 부른다. "
-                        "그 결과에서 니모닉을 다시 확인한다.",
+                        f"가리키는 인덱스다. 가리킨 레코드: {keys}. 2단계는 함수 선택부터 새로 한다: 이 결과의 "
+                        "stage2_selection_prompt 대로 내부 레코드 복호화 함수를 후보에서 고르고 ⑤~⑧ 흐름을 분석해 "
+                        "답한 뒤, codify(llm_json, func_id=<select>, selection_response=<답 전체>) 로 그 선택을 "
+                        "기록한다. 그다음은 codify 가 돌려주는 next_step 대로, 2단계 복호화기를 그 2단계 함수로 "
+                        "따로 등록(1단계 복호화기 수정이 아님)하고 run_decrypt 를 그 함수로 부른다. 그 결과에서 "
+                        "니모닉을 다시 확인한다.",
                         "No BIP39 mnemonic was found in the decrypted plaintext; the plaintext is an index "
                         f"pointing to another encrypted record in storage. Referenced records: {keys}. Stage 2 "
-                        "starts from function selection again: first call "
-                        "stage2_select(llm_json, referenced_records=<this result's "
-                        "vault_indirection.referenced_records>) to choose the inner-record decryption function "
-                        "from the candidates and analyze its ⑤–⑧ flow, then record that selection via "
-                        "stage2_select. After that, follow the next_step that stage2_select returns: register the "
-                        "stage-2 decryptor under that stage-2 function id as its own first submission (NOT a fix of "
-                        "the stage-1 decryptor) and call run_decrypt with that function id. Check for a mnemonic "
-                        "again in that result."),
+                        "starts from function selection again: following this result's stage2_selection_prompt, "
+                        "choose the inner-record decryption function from the candidates, analyze its ⑤–⑧ flow and "
+                        "answer, then record that selection via codify(llm_json, func_id=<select>, "
+                        "selection_response=<the full answer>). After that, follow the next_step that codify "
+                        "returns: register the stage-2 decryptor under that stage-2 function id as its own first "
+                        "submission (NOT a fix of the stage-1 decryptor) and call run_decrypt with that function "
+                        "id. Check for a mnemonic again in that result."),
                     "referenced_records": vi.get("referenced_records", []),
                     "tell_user": _L(
                         "중간 인덱스까지 복호화됐고, 가리키는 실제 vault 레코드를 2단계로 새로 선택·분석해 한 단계 더 복호화하는 중이라고 알리세요.",
@@ -671,6 +630,12 @@ def run_decrypt(
                  ext_id=ext_id, reveal_suffix=(f"_{n}" if n > 1 else ""))
     res.update({"func_id": str(func_id), "llm_json": pkg_abs, **extra})
     res["revision"] = CF.revision_info(pkg_abs, func_id)
+    if res.get("success") and not res.get("terminal") and res.get("vault_indirection"):
+        refs = res["vault_indirection"].get("referenced_records")
+        prompt = SP.build_stage2_prompt_for(_load_pkg(Path(pkg_abs)), refs)
+        log = SL.record_prompt(pkg_abs, prompt, SP.VERSION_STAGE2, "mcp.run_decrypt")
+        res.update({"stage2_version": SP.VERSION_STAGE2, "stage2_selection_prompt": prompt,
+                    "stage2_prompt_sha256": log["prompt_sha256"]})
     res["next_step"] = _decrypt_next_step(res)
     return res
 
